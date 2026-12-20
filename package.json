@@ -1,0 +1,30 @@
+{
+  "name": "fintech-ai-guardian",
+  "version": "3.0.0",
+  "description": "金融科技 AI 人才培育遊戲化學習平台 - Team Learning & Manager Tracking Edition",
+  "type": "module",
+  "scripts": {
+    "dev": "python3 -m http.server 8000",
+    "test": "node test/verify.mjs",
+    "test:visual": "node test/visual.mjs",
+    "test:all": "npm run test && npm run test:visual"
+  },
+  "devDependencies": {
+    "better-sqlite3": "^11.0.0",
+    "playwright": "^1.52.0",
+    "serve": "^14.2.0"
+  },
+  "keywords": [
+    "fintech",
+    "ai",
+    "education",
+    "gamification",
+    "cloudflare-workers",
+    "d1"
+  ],
+  "license": "CC-BY-4.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nicoleyang790319/fintech-ai-guardian.git"
+  }
+}

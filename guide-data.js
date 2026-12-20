@@ -1,5 +1,6 @@
 /**
- * Fintech AI 守護者 v2 - 指引寶典（115v4.0）資料
+ * Fintech AI 守護者 v3 - 指引寶典（115v4.0）資料
+ * Team Learning & Manager Tracking Edition
  * CC-BY ADI、AIF
  * 題目與觀念取材自數位發展部數位產業署《AI 產業人才認定指引 115v4.0》
  * 
