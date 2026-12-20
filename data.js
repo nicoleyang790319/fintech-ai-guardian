@@ -1,10 +1,11 @@
 /**
- * Fintech AI 守護者 v2 - 核心遊戲資料
+ * Fintech AI 守護者 v3 - 核心遊戲資料
+ * Team Learning & Manager Tracking Edition
  * CC-BY ADI、AIF
  */
 
 window.GAME_DATA = {
-  VERSION: "2.0.0",
+  VERSION: "3.0.0",
   STORAGE_KEY: "fintech-ai-guardian-v2",
   STORAGE_KEY_V1: "fintech-ai-guardian-v1",
 

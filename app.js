@@ -1,5 +1,6 @@
 /**
- * Fintech AI 守護者 v2 - 主應用程式
+ * Fintech AI 守護者 v3 - 主應用程式
+ * Team Learning & Manager Tracking Edition
  * CC-BY ADI、AIF
  */
 
@@ -27,7 +28,14 @@
     abilityScores: [...GAME_DATA.NICOLE_SCORES],
     dimensionScores: { tech: 0, problem: 0, integration: 0, data: 0, collab: 0 },
     answeredQuestions: {},
-    stageAttempts: {}
+    stageAttempts: {},
+    
+    // v3: 團隊功能
+    user: null,
+    squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA'],
+    syncStatus: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
+    pendingQuizAttempts: [],
+    syncDebounceTimer: null
   };
 
   // ========== DOM 快取 ==========
@@ -35,13 +43,190 @@
   const $$ = (sel) => document.querySelectorAll(sel);
 
   // ========== 初始化 ==========
-  function init() {
+  async function init() {
     loadSaveData();
     renderTopNav();
     renderBottomTabs();
     renderAllPages();
     switchTab('challenge');
     setupEventListeners();
+    
+    // v3: 檢查登入狀態
+    await checkAuthStatus();
+  }
+
+  // ========== v3: 雲端認證 ==========
+  async function checkAuthStatus() {
+    try {
+      const response = await fetch('/api/auth/me', { credentials: 'include' });
+      const data = await response.json();
+      
+      if (data.user) {
+        state.user = data.user;
+        state.squadOptions = data.squadOptions || state.squadOptions;
+        
+        // 合併雲端進度與本地進度
+        if (data.progress) {
+          mergeCloudProgress(data.progress);
+        }
+        
+        updateTopNav();
+        updateBottomTabs();
+      } else {
+        state.squadOptions = data.squadOptions || state.squadOptions;
+      }
+    } catch (e) {
+      console.log('離線模式或 API 未設定');
+    }
+  }
+
+  function mergeCloudProgress(cloudProgress) {
+    // 保留較高的 XP
+    if (cloudProgress.xp > state.xp) {
+      state.xp = cloudProgress.xp;
+      state.level = cloudProgress.level || calculateLevel(state.xp);
+    }
+    
+    // 合併已完成單元（取聯集）
+    if (cloudProgress.completedUnits) {
+      const localUnits = new Set(state.completedUnits);
+      cloudProgress.completedUnits.forEach(u => localUnits.add(u));
+      state.completedUnits = Array.from(localUnits);
+    }
+    
+    // 合併徽章（取聯集）
+    if (cloudProgress.badges) {
+      const localBadges = new Set(state.earnedBadges);
+      cloudProgress.badges.forEach(b => localBadges.add(b));
+      state.earnedBadges = Array.from(localBadges);
+    }
+    
+    // 保留最佳關卡分數
+    if (cloudProgress.stageScores) {
+      Object.entries(cloudProgress.stageScores).forEach(([stageId, score]) => {
+        if (!state.stageAttempts[stageId] || score > (state.stageAttempts[stageId].bestScore || 0)) {
+          state.stageAttempts[stageId] = state.stageAttempts[stageId] || {};
+          state.stageAttempts[stageId].bestScore = score;
+        }
+      });
+    }
+    
+    // 保留最新自評
+    if (cloudProgress.radarScores && cloudProgress.radarScores.length === 12) {
+      state.abilityScores = cloudProgress.radarScores;
+    }
+    
+    if (cloudProgress.assessment5d) {
+      Object.entries(cloudProgress.assessment5d).forEach(([key, value]) => {
+        if (value > 0) {
+          state.dimensionScores[key] = value;
+        }
+      });
+    }
+    
+    // 完整狀態覆蓋（如果雲端更新）
+    if (cloudProgress.fullState && Object.keys(cloudProgress.fullState).length > 0) {
+      if (cloudProgress.fullState.answeredQuestions) {
+        Object.assign(state.answeredQuestions, cloudProgress.fullState.answeredQuestions);
+      }
+    }
+    
+    // 重算已過關
+    GAME_DATA.STAGES.forEach(stage => {
+      const unitsInStage = stage.units;
+      const allRead = unitsInStage.every(u => state.completedUnits.includes(u));
+      if (allRead && !state.completedStages.includes(stage.id)) {
+        // 檢查是否有 quiz 分數
+        if (state.stageAttempts[stage.id] && state.stageAttempts[stage.id].bestScore) {
+          state.completedStages.push(stage.id);
+        }
+      }
+    });
+    
+    saveData();
+  }
+
+  async function syncToCloud() {
+    if (!state.user) return;
+    
+    state.syncStatus = 'syncing';
+    updateSyncIndicator();
+    
+    try {
+      const payload = {
+        xp: state.xp,
+        level: state.level,
+        completedUnits: state.completedUnits,
+        stageScores: Object.fromEntries(
+          Object.entries(state.stageAttempts).map(([k, v]) => [k, v.bestScore || 0])
+        ),
+        badges: state.earnedBadges,
+        radarScores: state.abilityScores,
+        assessment5d: state.dimensionScores,
+        fullState: {
+          answeredQuestions: state.answeredQuestions,
+          stageAttempts: state.stageAttempts
+        },
+        quizAttempts: state.pendingQuizAttempts
+      };
+      
+      const response = await fetch('/api/progress', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      
+      if (response.ok) {
+        state.syncStatus = 'synced';
+        state.pendingQuizAttempts = [];
+      } else {
+        state.syncStatus = 'error';
+      }
+    } catch (e) {
+      state.syncStatus = 'error';
+    }
+    
+    updateSyncIndicator();
+  }
+
+  function debounceSyncToCloud() {
+    if (state.syncDebounceTimer) {
+      clearTimeout(state.syncDebounceTimer);
+    }
+    state.syncDebounceTimer = setTimeout(() => {
+      syncToCloud();
+    }, 2000);
+  }
+
+  function updateSyncIndicator() {
+    const indicator = $('#sync-indicator');
+    if (!indicator) return;
+    
+    if (!state.user) {
+      indicator.style.display = 'none';
+      return;
+    }
+    
+    indicator.style.display = 'inline-flex';
+    
+    switch (state.syncStatus) {
+      case 'syncing':
+        indicator.innerHTML = '<span class="sync-icon spinning">↻</span> 同步中';
+        indicator.className = 'sync-indicator syncing';
+        break;
+      case 'synced':
+        indicator.innerHTML = '<span class="sync-icon">✓</span> 已同步';
+        indicator.className = 'sync-indicator synced';
+        break;
+      case 'error':
+        indicator.innerHTML = '<span class="sync-icon">!</span> 同步失敗';
+        indicator.className = 'sync-indicator error';
+        break;
+      default:
+        indicator.innerHTML = '';
+        indicator.className = 'sync-indicator';
+    }
   }
 
   // ========== localStorage 管理 ==========
@@ -87,6 +272,11 @@
       stageAttempts: state.stageAttempts
     };
     localStorage.setItem(GAME_DATA.STORAGE_KEY, JSON.stringify(saveObj));
+    
+    // v3: 同步到雲端
+    if (state.user) {
+      debounceSyncToCloud();
+    }
   }
 
   // ========== 等級計算 ==========
@@ -201,25 +391,29 @@
   // ========== 渲染頂部導覽 ==========
   function renderTopNav() {
     const info = getLevelInfo(state.level);
-    const nextLevel = GAME_DATA.LEVELS.find(l => l.level === state.level + 1);
-    const progress = nextLevel ? ((state.xp - info.minXP) / (nextLevel.minXP - info.minXP) * 100) : 100;
     
     const nav = document.createElement('header');
     nav.className = 'top-nav';
     nav.innerHTML = `
       <div class="top-nav__logo">
         <span class="top-nav__logo-icon">🛡️</span>
-        <span>AI 守護者</span>
+        <span class="top-nav__logo-text">AI 守護者</span>
       </div>
-      <div class="top-nav__status">
-        <div class="status-item">
-          <span>${info.emoji}</span>
-          <span class="status-item__value">Lv.${state.level}</span>
+      <div class="top-nav__right">
+        <div id="sync-indicator" class="sync-indicator" style="display: none;"></div>
+        <div class="top-nav__status">
+          <div class="status-item">
+            <span>${info.emoji}</span>
+            <span class="status-item__value">Lv.${state.level}</span>
+          </div>
+          <div class="status-item">
+            <span>⭐</span>
+            <span class="status-item__value" id="xp-display">${state.xp}</span>
+          </div>
         </div>
-        <div class="status-item">
-          <span>⭐</span>
-          <span class="status-item__value" id="xp-display">${state.xp}</span>
-        </div>
+        <button class="auth-btn" id="auth-btn" onclick="app.showAuthModal()">
+          ${state.user ? `<span class="auth-btn__avatar">${state.user.name.charAt(0)}</span>` : '登入'}
+        </button>
       </div>
     `;
     const container = $('.app-container');
@@ -229,16 +423,286 @@
   function updateTopNav() {
     const xpDisplay = $('#xp-display');
     if (xpDisplay) xpDisplay.textContent = state.xp;
+    
+    const authBtn = $('#auth-btn');
+    if (authBtn) {
+      if (state.user) {
+        authBtn.innerHTML = `<span class="auth-btn__avatar">${state.user.name.charAt(0)}</span>`;
+        authBtn.title = `${state.user.name} (${state.user.squad})`;
+      } else {
+        authBtn.innerHTML = '登入';
+        authBtn.title = '登入 / 加入團隊';
+      }
+    }
+    
+    updateSyncIndicator();
+  }
+
+  // ========== v3: 認證彈窗 ==========
+  function showAuthModal() {
+    if (state.user) {
+      showUserProfileModal();
+      return;
+    }
+    
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'auth-modal';
+    overlay.innerHTML = `
+      <div class="modal auth-modal">
+        <div class="modal__header">
+          <h2 class="modal__title">加入團隊</h2>
+          <button class="modal__close" onclick="document.getElementById('auth-modal').remove()">&times;</button>
+        </div>
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-tab="login" onclick="app.switchAuthTab('login')">登入</button>
+          <button class="auth-tab" data-tab="register" onclick="app.switchAuthTab('register')">首次加入</button>
+        </div>
+        <div class="modal__body">
+          <div id="auth-login" class="auth-form active">
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" id="login-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="form-group">
+              <label>PIN 碼</label>
+              <input type="password" id="login-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
+            </div>
+            <div id="login-error" class="form-error"></div>
+            <button class="btn btn--primary btn--block" onclick="app.handleLogin()">登入</button>
+          </div>
+          <div id="auth-register" class="auth-form">
+            <div class="form-group">
+              <label>邀請碼</label>
+              <input type="text" id="register-invite" placeholder="請輸入團隊邀請碼">
+            </div>
+            <div class="form-group">
+              <label>姓名</label>
+              <input type="text" id="register-name" placeholder="您的姓名" autocomplete="name">
+            </div>
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" id="register-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="form-group">
+              <label>所屬小組</label>
+              <select id="register-squad">
+                ${state.squadOptions.map(s => `<option value="${s}">${s}</option>`).join('')}
+                <option value="__other__">其他（自訂）</option>
+              </select>
+              <input type="text" id="register-squad-custom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
+            </div>
+            <div class="form-group">
+              <label>自設 PIN 碼</label>
+              <input type="password" id="register-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+            </div>
+            <div id="register-error" class="form-error"></div>
+            <button class="btn btn--primary btn--block" onclick="app.handleRegister()">加入團隊</button>
+          </div>
+        </div>
+        <div class="modal__footer" style="justify-content: center;">
+          <button class="btn btn--secondary" onclick="document.getElementById('auth-modal').remove()">先以訪客試玩</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    
+    // 監聽小組選擇變化
+    const squadSelect = $('#register-squad');
+    const squadCustom = $('#register-squad-custom');
+    squadSelect.addEventListener('change', () => {
+      squadCustom.style.display = squadSelect.value === '__other__' ? 'block' : 'none';
+    });
+  }
+
+  function showUserProfileModal() {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'profile-modal';
+    overlay.innerHTML = `
+      <div class="modal">
+        <div class="modal__header">
+          <h2 class="modal__title">個人資訊</h2>
+          <button class="modal__close" onclick="document.getElementById('profile-modal').remove()">&times;</button>
+        </div>
+        <div class="modal__body">
+          <div class="profile-info">
+            <div class="profile-avatar">${state.user.name.charAt(0)}</div>
+            <div class="profile-details">
+              <div class="profile-name">${state.user.name}</div>
+              <div class="profile-email">${state.user.email}</div>
+              <div class="profile-squad">
+                <span class="squad-badge">${state.user.squad}</span>
+                ${state.user.role !== 'member' ? `<span class="role-badge role-badge--${state.user.role}">${state.user.role === 'admin' ? '管理員' : '組長'}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="profile-stats">
+            <div class="profile-stat">
+              <div class="profile-stat__value">${state.xp}</div>
+              <div class="profile-stat__label">XP</div>
+            </div>
+            <div class="profile-stat">
+              <div class="profile-stat__value">${state.completedUnits.length}/15</div>
+              <div class="profile-stat__label">單元</div>
+            </div>
+            <div class="profile-stat">
+              <div class="profile-stat__value">${state.earnedBadges.length}/10</div>
+              <div class="profile-stat__label">徽章</div>
+            </div>
+          </div>
+        </div>
+        <div class="modal__footer">
+          <button class="btn btn--secondary" onclick="app.handleLogout()">登出</button>
+          <button class="btn btn--primary" onclick="document.getElementById('profile-modal').remove()">關閉</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  function switchAuthTab(tab) {
+    $$('.auth-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+    $$('.auth-form').forEach(f => f.classList.toggle('active', f.id === `auth-${tab}`));
+  }
+
+  async function handleLogin() {
+    const email = $('#login-email').value.trim();
+    const pin = $('#login-pin').value;
+    const errorEl = $('#login-error');
+    
+    errorEl.textContent = '';
+    
+    if (!email || !pin) {
+      errorEl.textContent = '請輸入 Email 和 PIN 碼';
+      return;
+    }
+    
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email, pin })
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        errorEl.textContent = data.error || '登入失敗';
+        return;
+      }
+      
+      state.user = data.user;
+      state.squadOptions = data.squadOptions || state.squadOptions;
+      
+      if (data.progress) {
+        mergeCloudProgress(data.progress);
+      }
+      
+      document.getElementById('auth-modal').remove();
+      updateTopNav();
+      updateBottomTabs();
+      
+      // 立即同步本地進度到雲端
+      syncToCloud();
+      
+    } catch (e) {
+      errorEl.textContent = '網路錯誤，請稍後再試';
+    }
+  }
+
+  async function handleRegister() {
+    const inviteCode = $('#register-invite').value.trim();
+    const name = $('#register-name').value.trim();
+    const email = $('#register-email').value.trim();
+    const squadSelect = $('#register-squad');
+    const squadCustom = $('#register-squad-custom').value.trim();
+    const squad = squadSelect.value === '__other__' ? squadCustom : squadSelect.value;
+    const pin = $('#register-pin').value;
+    const errorEl = $('#register-error');
+    
+    errorEl.textContent = '';
+    
+    if (!inviteCode) {
+      errorEl.textContent = '請輸入邀請碼';
+      return;
+    }
+    if (!name) {
+      errorEl.textContent = '請輸入姓名';
+      return;
+    }
+    if (!email) {
+      errorEl.textContent = '請輸入 Email';
+      return;
+    }
+    if (!squad) {
+      errorEl.textContent = '請選擇或輸入所屬小組';
+      return;
+    }
+    if (!pin || !/^\d{4,8}$/.test(pin)) {
+      errorEl.textContent = 'PIN 碼必須為 4-8 位數字';
+      return;
+    }
+    
+    try {
+      const response = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ inviteCode, name, email, squad, pin })
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        errorEl.textContent = data.error || '註冊失敗';
+        return;
+      }
+      
+      state.user = data.user;
+      state.squadOptions = data.squadOptions || state.squadOptions;
+      
+      document.getElementById('auth-modal').remove();
+      updateTopNav();
+      updateBottomTabs();
+      
+      // 立即同步本地進度到雲端
+      syncToCloud();
+      
+    } catch (e) {
+      errorEl.textContent = '網路錯誤，請稍後再試';
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch (e) {}
+    
+    state.user = null;
+    document.getElementById('profile-modal').remove();
+    updateTopNav();
+    updateBottomTabs();
   }
 
   // ========== 渲染底部分頁 ==========
   function renderBottomTabs() {
     const tabs = document.createElement('nav');
     tabs.className = 'bottom-tabs';
-    tabs.innerHTML = `
+    tabs.id = 'bottom-tabs';
+    tabs.innerHTML = getBottomTabsHTML();
+    const container = $('.app-container');
+    container.appendChild(tabs);
+  }
+
+  function getBottomTabsHTML() {
+    const showDashboard = state.user && (state.user.role === 'admin' || state.user.role === 'lead');
+    
+    return `
       <button class="tab-btn active" data-tab="challenge">
         <span class="tab-btn__icon">🏠</span>
-        <span class="tab-btn__label">闖關</span>
+        <span class="tab-btn__label">闘關</span>
       </button>
       <button class="tab-btn" data-tab="curriculum">
         <span class="tab-btn__icon">📖</span>
@@ -252,9 +716,32 @@
         <span class="tab-btn__icon">📊</span>
         <span class="tab-btn__label">自評</span>
       </button>
+      ${showDashboard ? `
+      <button class="tab-btn" data-tab="dashboard">
+        <span class="tab-btn__icon">📈</span>
+        <span class="tab-btn__label">團隊</span>
+      </button>
+      ` : ''}
     `;
-    const container = $('.app-container');
-    container.appendChild(tabs);
+  }
+
+  function updateBottomTabs() {
+    const tabs = $('#bottom-tabs');
+    if (tabs) {
+      tabs.innerHTML = getBottomTabsHTML();
+      $$('.tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === state.currentTab);
+      });
+    }
+    
+    // 確保 dashboard 頁面存在
+    if (!$('#page-dashboard')) {
+      const main = $('.main-content');
+      const dashboardPage = document.createElement('div');
+      dashboardPage.id = 'page-dashboard';
+      dashboardPage.className = 'page';
+      main.insertBefore(dashboardPage, $('.app-footer'));
+    }
   }
 
   // ========== 分頁切換 ==========
@@ -276,6 +763,7 @@
     if (tabId === 'curriculum') renderCurriculumPage();
     if (tabId === 'guide') renderGuidePage();
     if (tabId === 'assessment') renderAssessmentPage();
+    if (tabId === 'dashboard') renderDashboardPage();
   }
 
   // ========== 渲染所有頁面容器 ==========
@@ -288,6 +776,7 @@
       <div id="page-curriculum" class="page"></div>
       <div id="page-guide" class="page"></div>
       <div id="page-assessment" class="page"></div>
+      <div id="page-dashboard" class="page"></div>
     `;
     
     const footer = document.createElement('footer');
@@ -299,6 +788,483 @@
     
     container.insertBefore(main, $('.bottom-tabs'));
     main.appendChild(footer);
+  }
+
+  // ========== v3: 團隊追蹤儀表板 ==========
+  async function renderDashboardPage() {
+    const page = $('#page-dashboard');
+    if (!page) return;
+    
+    if (!state.user || (state.user.role !== 'admin' && state.user.role !== 'lead')) {
+      page.innerHTML = `
+        <div class="dashboard-empty">
+          <p>此功能僅供組長或管理員使用</p>
+        </div>
+      `;
+      return;
+    }
+    
+    page.innerHTML = `
+      <h2 class="section-title">📈 團隊追蹤</h2>
+      <div class="dashboard-loading">
+        <div class="loading-spinner"></div>
+        <p>載入中...</p>
+      </div>
+    `;
+    
+    try {
+      const response = await fetch('/api/admin/overview', { credentials: 'include' });
+      const data = await response.json();
+      
+      if (!response.ok) {
+        page.innerHTML = `<div class="dashboard-error">${data.error || '載入失敗'}</div>`;
+        return;
+      }
+      
+      renderDashboardContent(page, data);
+    } catch (e) {
+      page.innerHTML = `<div class="dashboard-error">網路錯誤，請稍後再試</div>`;
+    }
+  }
+
+  function renderDashboardContent(page, data) {
+    const { kpis, members, wrongAnswerHeatmap, teamCapabilityAvg, squadBreakdown, currentUserRole, currentUserSquad } = data;
+    
+    page.innerHTML = `
+      <h2 class="section-title">📈 團隊追蹤</h2>
+      
+      ${currentUserRole === 'admin' && squadBreakdown ? `
+      <div class="dashboard-filter">
+        <label>篩選小組：</label>
+        <select id="squad-filter" onchange="app.filterDashboard()">
+          <option value="">全部小組</option>
+          ${squadBreakdown.map(s => `<option value="${s.squad}">${s.squad}</option>`).join('')}
+        </select>
+      </div>
+      ` : `
+      <div class="dashboard-squad-badge">
+        <span class="squad-badge">${currentUserSquad}</span>
+      </div>
+      `}
+      
+      <div class="filter-pills">
+        <button class="filter-pill active" data-filter="all" onclick="app.filterMembers('all')">全部</button>
+        <button class="filter-pill" data-filter="not-started" onclick="app.filterMembers('not-started')">未開始 (${kpis.notStarted})</button>
+        <button class="filter-pill" data-filter="lagging" onclick="app.filterMembers('lagging')">進度落後 (${kpis.lagging})</button>
+        <button class="filter-pill" data-filter="completed" onclick="app.filterMembers('completed')">已完成課程</button>
+      </div>
+      
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.totalMembers}</div>
+          <div class="kpi-card__label">人數</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.avgCompletionPercent}%</div>
+          <div class="kpi-card__label">平均完成率</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.activeIn7Days}</div>
+          <div class="kpi-card__label">近7天活躍</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.avgXP}</div>
+          <div class="kpi-card__label">平均 XP</div>
+        </div>
+      </div>
+      
+      <div class="dashboard-section">
+        <h3 class="dashboard-section__title">成員進度</h3>
+        <div class="member-table-wrapper">
+          <table class="member-table" id="member-table">
+            <thead>
+              <tr>
+                <th onclick="app.sortMembers('name')">姓名</th>
+                <th onclick="app.sortMembers('squad')">小組</th>
+                <th onclick="app.sortMembers('completedUnitsCount')">單元</th>
+                <th onclick="app.sortMembers('xp')">XP</th>
+                <th onclick="app.sortMembers('lastActiveAt')">最後活躍</th>
+                ${currentUserRole === 'admin' ? '<th>操作</th>' : ''}
+              </tr>
+            </thead>
+            <tbody>
+              ${members.map(m => `
+                <tr data-filter-status="${getFilterStatus(m)}" data-squad="${m.squad}">
+                  <td>
+                    <div class="member-name">
+                      ${m.name}
+                      ${m.role !== 'member' ? `<span class="role-badge role-badge--${m.role}">${m.role === 'admin' ? '管理' : '組長'}</span>` : ''}
+                    </div>
+                    <div class="member-email">${m.email}</div>
+                  </td>
+                  <td><span class="squad-badge squad-badge--sm">${m.squad}</span></td>
+                  <td>${m.completedUnitsCount}/15</td>
+                  <td>${m.xp}</td>
+                  <td>${formatLastActive(m.lastActiveAt)}</td>
+                  ${currentUserRole === 'admin' ? `
+                  <td>
+                    <button class="btn btn--sm" onclick="app.showAdminUserModal('${m.id}', '${m.name}', '${m.email}', '${m.squad}', '${m.role}')">編輯</button>
+                  </td>
+                  ` : ''}
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      
+      <div class="dashboard-section">
+        <h3 class="dashboard-section__title">全團隊錯題熱點 Top 5</h3>
+        <div class="heatmap-list">
+          ${wrongAnswerHeatmap.slice(0, 5).map((h, i) => {
+            const question = GAME_DATA.QUESTIONS.find(q => q.id === h.questionId);
+            return `
+              <div class="heatmap-item">
+                <div class="heatmap-item__rank">#${i + 1}</div>
+                <div class="heatmap-item__content">
+                  <div class="heatmap-item__tag">${question ? question.tag : h.questionId}</div>
+                  <div class="heatmap-item__prompt">${question ? question.prompt.slice(0, 50) + '...' : ''}</div>
+                </div>
+                <div class="heatmap-item__bar">
+                  <div class="heatmap-item__bar-fill" style="width: ${h.wrongRate}%"></div>
+                  <span class="heatmap-item__rate">${h.wrongRate}%</span>
+                </div>
+              </div>
+            `;
+          }).join('') || '<p class="text-muted">尚無資料</p>'}
+        </div>
+      </div>
+      
+      ${teamCapabilityAvg.radar && teamCapabilityAvg.radar.length > 0 ? `
+      <div class="dashboard-section">
+        <h3 class="dashboard-section__title">團隊能力雷達圖平均</h3>
+        <div class="radar-container">
+          <canvas id="team-radar" width="300" height="300"></canvas>
+        </div>
+      </div>
+      ` : ''}
+      
+      ${teamCapabilityAvg.assessment5d && Object.keys(teamCapabilityAvg.assessment5d).length > 0 ? `
+      <div class="dashboard-section">
+        <h3 class="dashboard-section__title">5 面向自評平均</h3>
+        <div class="dim-bars">
+          ${Object.entries(teamCapabilityAvg.assessment5d).map(([key, value]) => {
+            const dimInfo = GAME_DATA.PERSONAL_DIMENSIONS.find(d => d.id === key);
+            return `
+              <div class="dim-bar">
+                <div class="dim-bar__label">${dimInfo ? dimInfo.name : key}</div>
+                <div class="dim-bar__track">
+                  <div class="dim-bar__fill" style="width: ${(value / 5) * 100}%"></div>
+                </div>
+                <div class="dim-bar__value">${value.toFixed(1)}</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+      ` : ''}
+      
+      <div class="dashboard-actions">
+        <button class="btn btn--primary" onclick="app.exportCSV()">
+          一鍵匯出 CSV
+        </button>
+      </div>
+    `;
+    
+    // 儲存資料供排序和篩選使用
+    page.dataset.members = JSON.stringify(members);
+    page.dataset.currentUserRole = currentUserRole;
+    
+    // 繪製團隊雷達圖
+    if (teamCapabilityAvg.radar && teamCapabilityAvg.radar.length > 0) {
+      setTimeout(() => drawTeamRadar(teamCapabilityAvg.radar), 100);
+    }
+  }
+
+  function getFilterStatus(member) {
+    if (member.completedUnitsCount === 0 && member.xp === 0) return 'not-started';
+    if (member.completedUnitsCount >= 15) return 'completed';
+    if (member.completedUnitsCount < 8) return 'lagging';
+    return 'in-progress';
+  }
+
+  function formatLastActive(dateStr) {
+    if (!dateStr) return '-';
+    const date = new Date(dateStr);
+    const now = new Date();
+    const diff = now - date;
+    
+    if (diff < 86400000) return '今天';
+    if (diff < 172800000) return '昨天';
+    if (diff < 604800000) return `${Math.floor(diff / 86400000)} 天前`;
+    return date.toLocaleDateString('zh-TW');
+  }
+
+  function filterMembers(filter) {
+    $$('.filter-pill').forEach(p => p.classList.toggle('active', p.dataset.filter === filter));
+    
+    $$('#member-table tbody tr').forEach(row => {
+      const status = row.dataset.filterStatus;
+      let show = true;
+      
+      if (filter === 'not-started') show = status === 'not-started';
+      else if (filter === 'lagging') show = status === 'lagging';
+      else if (filter === 'completed') show = status === 'completed';
+      
+      row.style.display = show ? '' : 'none';
+    });
+  }
+
+  async function filterDashboard() {
+    const squad = $('#squad-filter')?.value || '';
+    const url = squad ? `/api/admin/overview?squad=${encodeURIComponent(squad)}` : '/api/admin/overview';
+    
+    const page = $('#page-dashboard');
+    page.innerHTML = `
+      <h2 class="section-title">📈 團隊追蹤</h2>
+      <div class="dashboard-loading">
+        <div class="loading-spinner"></div>
+        <p>載入中...</p>
+      </div>
+    `;
+    
+    try {
+      const response = await fetch(url, { credentials: 'include' });
+      const data = await response.json();
+      
+      if (!response.ok) {
+        page.innerHTML = `<div class="dashboard-error">${data.error || '載入失敗'}</div>`;
+        return;
+      }
+      
+      renderDashboardContent(page, data);
+      
+      // 恢復篩選選項
+      if ($('#squad-filter')) {
+        $('#squad-filter').value = squad;
+      }
+    } catch (e) {
+      page.innerHTML = `<div class="dashboard-error">網路錯誤，請稍後再試</div>`;
+    }
+  }
+
+  function sortMembers(field) {
+    const page = $('#page-dashboard');
+    const members = JSON.parse(page.dataset.members || '[]');
+    const currentUserRole = page.dataset.currentUserRole;
+    
+    members.sort((a, b) => {
+      let va = a[field];
+      let vb = b[field];
+      
+      if (field === 'lastActiveAt') {
+        va = va ? new Date(va).getTime() : 0;
+        vb = vb ? new Date(vb).getTime() : 0;
+      }
+      
+      if (typeof va === 'string') return va.localeCompare(vb);
+      return vb - va;
+    });
+    
+    const tbody = $('#member-table tbody');
+    tbody.innerHTML = members.map(m => `
+      <tr data-filter-status="${getFilterStatus(m)}" data-squad="${m.squad}">
+        <td>
+          <div class="member-name">
+            ${m.name}
+            ${m.role !== 'member' ? `<span class="role-badge role-badge--${m.role}">${m.role === 'admin' ? '管理' : '組長'}</span>` : ''}
+          </div>
+          <div class="member-email">${m.email}</div>
+        </td>
+        <td><span class="squad-badge squad-badge--sm">${m.squad}</span></td>
+        <td>${m.completedUnitsCount}/15</td>
+        <td>${m.xp}</td>
+        <td>${formatLastActive(m.lastActiveAt)}</td>
+        ${currentUserRole === 'admin' ? `
+        <td>
+          <button class="btn btn--sm" onclick="app.showAdminUserModal('${m.id}', '${m.name}', '${m.email}', '${m.squad}', '${m.role}')">編輯</button>
+        </td>
+        ` : ''}
+      </tr>
+    `).join('');
+    
+    page.dataset.members = JSON.stringify(members);
+  }
+
+  function showAdminUserModal(userId, name, email, squad, role) {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'admin-user-modal';
+    overlay.innerHTML = `
+      <div class="modal">
+        <div class="modal__header">
+          <h2 class="modal__title">編輯成員</h2>
+          <button class="modal__close" onclick="document.getElementById('admin-user-modal').remove()">&times;</button>
+        </div>
+        <div class="modal__body">
+          <div class="profile-info" style="margin-bottom: 1rem;">
+            <div class="profile-avatar">${name.charAt(0)}</div>
+            <div class="profile-details">
+              <div class="profile-name">${name}</div>
+              <div class="profile-email">${email}</div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>小組</label>
+            <select id="admin-edit-squad">
+              ${state.squadOptions.map(s => `<option value="${s}" ${s === squad ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>角色</label>
+            <select id="admin-edit-role">
+              <option value="member" ${role === 'member' ? 'selected' : ''}>成員</option>
+              <option value="lead" ${role === 'lead' ? 'selected' : ''}>組長</option>
+              <option value="admin" ${role === 'admin' ? 'selected' : ''}>管理員</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>重設 PIN 碼（留空則不變更）</label>
+            <input type="text" id="admin-edit-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8">
+          </div>
+          <div id="admin-edit-error" class="form-error"></div>
+        </div>
+        <div class="modal__footer">
+          <button class="btn btn--secondary" onclick="document.getElementById('admin-user-modal').remove()">取消</button>
+          <button class="btn btn--primary" onclick="app.saveAdminUserEdit('${userId}')">儲存</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  async function saveAdminUserEdit(userId) {
+    const squad = $('#admin-edit-squad').value;
+    const role = $('#admin-edit-role').value;
+    const newPin = $('#admin-edit-pin').value.trim();
+    const errorEl = $('#admin-edit-error');
+    
+    errorEl.textContent = '';
+    
+    const payload = { squad, role };
+    if (newPin) {
+      if (!/^\d{4,8}$/.test(newPin)) {
+        errorEl.textContent = 'PIN 碼必須為 4-8 位數字';
+        return;
+      }
+      payload.newPin = newPin;
+    }
+    
+    try {
+      const response = await fetch(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        errorEl.textContent = data.error || '更新失敗';
+        return;
+      }
+      
+      document.getElementById('admin-user-modal').remove();
+      renderDashboardPage(); // 重新載入
+    } catch (e) {
+      errorEl.textContent = '網路錯誤';
+    }
+  }
+
+  async function exportCSV() {
+    const squad = $('#squad-filter')?.value || '';
+    const url = squad ? `/api/admin/export.csv?squad=${encodeURIComponent(squad)}` : '/api/admin/export.csv';
+    
+    try {
+      const response = await fetch(url, { credentials: 'include' });
+      
+      if (!response.ok) {
+        alert('匯出失敗');
+        return;
+      }
+      
+      const blob = await response.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `team-progress-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+    } catch (e) {
+      alert('匯出失敗');
+    }
+  }
+
+  function drawTeamRadar(scores) {
+    const canvas = document.getElementById('team-radar');
+    if (!canvas) return;
+    
+    const ctx = canvas.getContext('2d');
+    const centerX = canvas.width / 2;
+    const centerY = canvas.height / 2;
+    const radius = Math.min(centerX, centerY) - 40;
+    const numPoints = 12;
+    const angleStep = (2 * Math.PI) / numPoints;
+    
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // 繪製網格
+    for (let level = 1; level <= 4; level++) {
+      ctx.beginPath();
+      for (let i = 0; i < numPoints; i++) {
+        const angle = i * angleStep - Math.PI / 2;
+        const x = centerX + (radius * level / 4) * Math.cos(angle);
+        const y = centerY + (radius * level / 4) * Math.sin(angle);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+      ctx.stroke();
+    }
+    
+    // 繪製軸線
+    for (let i = 0; i < numPoints; i++) {
+      const angle = i * angleStep - Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY);
+      ctx.lineTo(centerX + radius * Math.cos(angle), centerY + radius * Math.sin(angle));
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+      ctx.stroke();
+    }
+    
+    // 繪製數據
+    ctx.beginPath();
+    scores.forEach((score, i) => {
+      const angle = i * angleStep - Math.PI / 2;
+      const r = (score / 4) * radius;
+      const x = centerX + r * Math.cos(angle);
+      const y = centerY + r * Math.sin(angle);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.3)';
+    ctx.fill();
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    
+    // 繪製標籤
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = '#94a3b8';
+    ctx.textAlign = 'center';
+    GAME_DATA.ABILITIES.forEach((ability, i) => {
+      const angle = i * angleStep - Math.PI / 2;
+      const labelRadius = radius + 25;
+      const x = centerX + labelRadius * Math.cos(angle);
+      const y = centerY + labelRadius * Math.sin(angle);
+      ctx.fillText(ability.short, x, y + 4);
+    });
   }
 
   // ========== 闘關頁面 ==========
@@ -634,6 +1600,14 @@
         state.stageAttempts[stageId].firstTryPerfect = false;
       }
     }
+    
+    // v3: 記錄答題紀錄
+    state.pendingQuizAttempts.push({
+      stageId: String(stageId),
+      questionId: question.id,
+      isCorrect: isCorrect,
+      selectedIndex: index
+    });
     
     const options = $$('.quiz-option');
     options.forEach((opt, i) => {
@@ -1406,7 +2380,19 @@
     openCurriculumUnit,
     toggleAccordion,
     setAbilityScore,
-    setDimensionScore
+    setDimensionScore,
+    // v3: 團隊功能
+    showAuthModal,
+    switchAuthTab,
+    handleLogin,
+    handleRegister,
+    handleLogout,
+    filterDashboard,
+    filterMembers,
+    sortMembers,
+    showAdminUserModal,
+    saveAdminUserEdit,
+    exportCSV
   };
 
   // ========== 啟動 ==========

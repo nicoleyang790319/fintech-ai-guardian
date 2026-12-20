@@ -1,5 +1,6 @@
 /**
- * Fintech AI 守護者 v2 - 15 個子單元課程內容
+ * Fintech AI 守護者 v3 - 15 個子單元課程內容
+ * Team Learning & Manager Tracking Edition
  * CC-BY ADI、AIF
  * 題目與觀念取材自數位發展部數位產業署《AI 產業人才認定指引 115v4.0》與附表《AI 產業人才賦能範本教材》
  */
