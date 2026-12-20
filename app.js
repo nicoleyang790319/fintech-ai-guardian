@@ -222,7 +222,8 @@
         </div>
       </div>
     `;
-    document.body.prepend(nav);
+    const container = $('.app-container');
+    container.prepend(nav);
   }
 
   function updateTopNav() {
@@ -252,7 +253,8 @@
         <span class="tab-btn__label">自評</span>
       </button>
     `;
-    document.body.appendChild(tabs);
+    const container = $('.app-container');
+    container.appendChild(tabs);
   }
 
   // ========== 分頁切換 ==========
@@ -278,6 +280,7 @@
 
   // ========== 渲染所有頁面容器 ==========
   function renderAllPages() {
+    const container = $('.app-container');
     const main = document.createElement('main');
     main.className = 'main-content';
     main.innerHTML = `
@@ -294,7 +297,7 @@
       <p>題目與觀念取材自數位發展部數位產業署《AI 產業人才認定指引 115v4.0》與附表《AI 產業人才賦能範本教材》</p>
     `;
     
-    document.body.insertBefore(main, $('.bottom-tabs'));
+    container.insertBefore(main, $('.bottom-tabs'));
     main.appendChild(footer);
   }
 
