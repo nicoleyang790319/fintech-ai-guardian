@@ -411,6 +411,10 @@
             <span class="status-item__value" id="xp-display">${state.xp}</span>
           </div>
         </div>
+        <a href="istqb.html" class="istqb-link" title="ISTQB CT-GenAI v1.1">
+          <span>🎓</span>
+          <span class="istqb-link__text">ISTQB</span>
+        </a>
         <button class="auth-btn" id="auth-btn" onclick="app.showAuthModal()">
           ${state.user ? `<span class="auth-btn__avatar">${state.user.name.charAt(0)}</span>` : '登入'}
         </button>

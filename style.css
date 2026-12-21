@@ -1397,6 +1397,37 @@ body {
   }
 }
 
+/* ISTQB 切換連結 */
+.istqb-link {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem;
+  background: rgba(20, 184, 166, 0.15);
+  border: 1px solid rgba(20, 184, 166, 0.3);
+  border-radius: var(--radius-md);
+  color: #14b8a6;
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all 0.2s ease;
+}
+
+.istqb-link:hover {
+  background: rgba(20, 184, 166, 0.25);
+  border-color: #14b8a6;
+}
+
+.istqb-link__text {
+  display: none;
+}
+
+@media (min-width: 480px) {
+  .istqb-link__text {
+    display: inline;
+  }
+}
+
 /* 認證按鈕 */
 .auth-btn {
   display: flex;
