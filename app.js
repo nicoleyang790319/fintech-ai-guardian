@@ -35,7 +35,10 @@
     squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA'],
     syncStatus: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
     pendingQuizAttempts: [],
-    syncDebounceTimer: null
+    syncDebounceTimer: null,
+    
+    // v3.1: 認證狀態
+    authChecked: false
   };
 
   // ========== DOM 快取 ==========
@@ -44,15 +47,46 @@
 
   // ========== 初始化 ==========
   async function init() {
+    // 先顯示載入中畫面，直到認證檢查完成
+    renderLoadingScreen();
+    
+    // 檢查登入狀態
+    await checkAuthStatus();
+    
+    // 若未登入，顯示登入閘門
+    if (!state.user) {
+      renderLoginGate();
+      return;
+    }
+    
+    // 已登入：初始化完整應用程式
+    initializeFullApp();
+  }
+  
+  function initializeFullApp() {
     loadSaveData();
+    renderApp();
+  }
+  
+  function renderApp() {
+    const container = $('.app-container');
+    container.innerHTML = '';
+    
     renderTopNav();
     renderBottomTabs();
     renderAllPages();
     switchTab('challenge');
     setupEventListeners();
-    
-    // v3: 檢查登入狀態
-    await checkAuthStatus();
+  }
+  
+  function renderLoadingScreen() {
+    const container = $('.app-container');
+    container.innerHTML = `
+      <div class="auth-loading">
+        <div class="auth-loading__spinner"></div>
+        <div class="auth-loading__text">載入中...</div>
+      </div>
+    `;
   }
 
   // ========== v3: 雲端認證 ==========
@@ -60,6 +94,8 @@
     try {
       const response = await fetch('/api/auth/me', { credentials: 'include' });
       const data = await response.json();
+      
+      state.authChecked = true;
       
       if (data.user) {
         state.user = data.user;
@@ -69,14 +105,99 @@
         if (data.progress) {
           mergeCloudProgress(data.progress);
         }
-        
-        updateTopNav();
-        updateBottomTabs();
       } else {
+        state.user = null;
         state.squadOptions = data.squadOptions || state.squadOptions;
       }
     } catch (e) {
       console.log('離線模式或 API 未設定');
+      state.authChecked = true;
+      state.user = null;
+    }
+  }
+  
+  // ========== v3.1: 全頁面登入閘門 ==========
+  function renderLoginGate() {
+    const container = $('.app-container');
+    container.innerHTML = `
+      <div class="login-gate">
+        <div class="login-gate__card">
+          <div class="login-gate__header">
+            <div class="login-gate__logo">
+              <span class="login-gate__logo-icon">🛡️</span>
+              <div>
+                <div class="login-gate__logo-text">Fintech AI 守護者</div>
+                <div class="login-gate__logo-subtitle">金融科技 AI 人才培育平台</div>
+              </div>
+            </div>
+          </div>
+          
+          <div class="login-gate__notice">
+            <span class="login-gate__notice-icon">ℹ️</span>
+            <span>所有學習功能與能力自評皆需登入後使用，以便同步您的學習進度至團隊帳戶。</span>
+          </div>
+          
+          <div class="auth-tabs">
+            <button class="auth-tab active" data-tab="login" onclick="app.switchAuthTab('login')">登入</button>
+            <button class="auth-tab" data-tab="register" onclick="app.switchAuthTab('register')">首次加入</button>
+          </div>
+          
+          <div id="auth-login" class="auth-form active">
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" id="login-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="form-group">
+              <label>PIN 碼</label>
+              <input type="password" id="login-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
+            </div>
+            <div id="login-error" class="form-error"></div>
+            <button class="btn btn--primary btn--block" onclick="app.handleLogin()">登入</button>
+          </div>
+          
+          <div id="auth-register" class="auth-form">
+            <div class="form-group">
+              <label>團隊邀請碼</label>
+              <input type="text" id="register-invite" placeholder="請向團隊管理員索取邀請碼">
+            </div>
+            <div class="form-group">
+              <label>姓名</label>
+              <input type="text" id="register-name" placeholder="您的姓名" autocomplete="name">
+            </div>
+            <div class="form-group">
+              <label>Email</label>
+              <input type="email" id="register-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="form-group">
+              <label>所屬小組</label>
+              <select id="register-squad">
+                ${state.squadOptions.map(s => `<option value="${s}">${s}</option>`).join('')}
+                <option value="__other__">其他（自訂）</option>
+              </select>
+              <input type="text" id="register-squad-custom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
+            </div>
+            <div class="form-group">
+              <label>自設 PIN 碼（4-8 位數字）</label>
+              <input type="password" id="register-pin" placeholder="請設定 4-8 位數字 PIN 碼" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+            </div>
+            <div id="register-error" class="form-error"></div>
+            <button class="btn btn--primary btn--block" onclick="app.handleRegister()">加入團隊</button>
+          </div>
+        </div>
+        
+        <footer class="login-gate__footer">
+          <p>CC-BY　<a href="https://www.adi.gov.tw/" target="_blank" rel="noopener">ADI</a>、<a href="https://aif.tw/" target="_blank" rel="noopener">AIF</a></p>
+        </footer>
+      </div>
+    `;
+    
+    // 監聽小組選擇變化
+    const squadSelect = $('#register-squad');
+    const squadCustom = $('#register-squad-custom');
+    if (squadSelect && squadCustom) {
+      squadSelect.addEventListener('change', () => {
+        squadCustom.style.display = squadSelect.value === '__other__' ? 'block' : 'none';
+      });
     }
   }
 
@@ -444,79 +565,13 @@
 
   // ========== v3: 認證彈窗 ==========
   function showAuthModal() {
+    // 因為現在所有功能都需要登入，點擊 auth-btn 只會顯示使用者資料
+    // 如果用戶未登入（不應該發生，因為會被導向登入閘門），就重新渲染登入閘門
     if (state.user) {
       showUserProfileModal();
-      return;
+    } else {
+      renderLoginGate();
     }
-    
-    const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay';
-    overlay.id = 'auth-modal';
-    overlay.innerHTML = `
-      <div class="modal auth-modal">
-        <div class="modal__header">
-          <h2 class="modal__title">加入團隊</h2>
-          <button class="modal__close" onclick="document.getElementById('auth-modal').remove()">&times;</button>
-        </div>
-        <div class="auth-tabs">
-          <button class="auth-tab active" data-tab="login" onclick="app.switchAuthTab('login')">登入</button>
-          <button class="auth-tab" data-tab="register" onclick="app.switchAuthTab('register')">首次加入</button>
-        </div>
-        <div class="modal__body">
-          <div id="auth-login" class="auth-form active">
-            <div class="form-group">
-              <label>Email</label>
-              <input type="email" id="login-email" placeholder="your@email.com" autocomplete="email">
-            </div>
-            <div class="form-group">
-              <label>PIN 碼</label>
-              <input type="password" id="login-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
-            </div>
-            <div id="login-error" class="form-error"></div>
-            <button class="btn btn--primary btn--block" onclick="app.handleLogin()">登入</button>
-          </div>
-          <div id="auth-register" class="auth-form">
-            <div class="form-group">
-              <label>邀請碼</label>
-              <input type="text" id="register-invite" placeholder="請輸入團隊邀請碼">
-            </div>
-            <div class="form-group">
-              <label>姓名</label>
-              <input type="text" id="register-name" placeholder="您的姓名" autocomplete="name">
-            </div>
-            <div class="form-group">
-              <label>Email</label>
-              <input type="email" id="register-email" placeholder="your@email.com" autocomplete="email">
-            </div>
-            <div class="form-group">
-              <label>所屬小組</label>
-              <select id="register-squad">
-                ${state.squadOptions.map(s => `<option value="${s}">${s}</option>`).join('')}
-                <option value="__other__">其他（自訂）</option>
-              </select>
-              <input type="text" id="register-squad-custom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
-            </div>
-            <div class="form-group">
-              <label>自設 PIN 碼</label>
-              <input type="password" id="register-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
-            </div>
-            <div id="register-error" class="form-error"></div>
-            <button class="btn btn--primary btn--block" onclick="app.handleRegister()">加入團隊</button>
-          </div>
-        </div>
-        <div class="modal__footer" style="justify-content: center;">
-          <button class="btn btn--secondary" onclick="document.getElementById('auth-modal').remove()">先以訪客試玩</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-    
-    // 監聽小組選擇變化
-    const squadSelect = $('#register-squad');
-    const squadCustom = $('#register-squad-custom');
-    squadSelect.addEventListener('change', () => {
-      squadCustom.style.display = squadSelect.value === '__other__' ? 'block' : 'none';
-    });
   }
 
   function showUserProfileModal() {
@@ -604,12 +659,18 @@
         mergeCloudProgress(data.progress);
       }
       
-      document.getElementById('auth-modal').remove();
-      updateTopNav();
-      updateBottomTabs();
-      
-      // 立即同步本地進度到雲端
-      syncToCloud();
+      // 關閉彈窗（如果有）
+      const authModal = document.getElementById('auth-modal');
+      if (authModal) {
+        authModal.remove();
+        updateTopNav();
+        updateBottomTabs();
+        syncToCloud();
+      } else {
+        // 從登入閘門進入：初始化完整應用程式
+        initializeFullApp();
+        syncToCloud();
+      }
       
     } catch (e) {
       errorEl.textContent = '網路錯誤，請稍後再試';
@@ -667,12 +728,18 @@
       state.user = data.user;
       state.squadOptions = data.squadOptions || state.squadOptions;
       
-      document.getElementById('auth-modal').remove();
-      updateTopNav();
-      updateBottomTabs();
-      
-      // 立即同步本地進度到雲端
-      syncToCloud();
+      // 關閉彈窗（如果有）
+      const authModal = document.getElementById('auth-modal');
+      if (authModal) {
+        authModal.remove();
+        updateTopNav();
+        updateBottomTabs();
+        syncToCloud();
+      } else {
+        // 從登入閘門進入：初始化完整應用程式
+        initializeFullApp();
+        syncToCloud();
+      }
       
     } catch (e) {
       errorEl.textContent = '網路錯誤，請稍後再試';
@@ -684,10 +751,38 @@
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
     } catch (e) {}
     
+    // 清除使用者狀態
     state.user = null;
-    document.getElementById('profile-modal').remove();
-    updateTopNav();
-    updateBottomTabs();
+    
+    // 清除所有本地進度和自評資料，避免資料外洩給下一位使用者
+    state.xp = 0;
+    state.level = 1;
+    state.completedUnits = [];
+    state.completedStages = [];
+    state.earnedBadges = [];
+    state.abilityScores = [...GAME_DATA.NICOLE_SCORES];
+    state.dimensionScores = { tech: 0, problem: 0, integration: 0, data: 0, collab: 0 };
+    state.answeredQuestions = {};
+    state.stageAttempts = {};
+    state.stageFirstAttempts = {};
+    state.pendingQuizAttempts = [];
+    state.syncStatus = 'idle';
+    state.currentTab = 'challenge';
+    state.currentStage = null;
+    state.currentUnit = null;
+    state.currentQuiz = null;
+    
+    // 清除 localStorage 中的快取
+    try {
+      localStorage.removeItem(GAME_DATA.STORAGE_KEY);
+    } catch (e) {}
+    
+    // 關閉任何打開的彈窗
+    const profileModal = document.getElementById('profile-modal');
+    if (profileModal) profileModal.remove();
+    
+    // 返回登入閘門
+    renderLoginGate();
   }
 
   // ========== 渲染底部分頁 ==========

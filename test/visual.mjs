@@ -157,94 +157,97 @@ async function runVisualTests() {
           console.log('  ✅ Page has content');
         }
         
-        // Test 3: Check header doesn't overlap
+        // Test 3: Check unauthenticated user sees login gate (not tabs/content)
+        const loginGate = await page.$('.login-gate');
+        const authLoading = await page.$('.auth-loading');
         const topNav = await page.$('.top-nav');
         const bottomTabs = await page.$('.bottom-tabs');
         
-        if (topNav && bottomTabs) {
-          const navBox = await topNav.boundingBox();
-          const tabBox = await bottomTabs.boundingBox();
+        // After auth check completes, should see login gate OR loading
+        if (loginGate || authLoading) {
+          console.log('  ✅ Unauthenticated: Login gate or loading shown');
           
-          // Check header items don't overlap
-          const authBtn = await page.$('.auth-btn');
-          const statusItems = await page.$$('.status-item');
+          // Should NOT see the app tabs
+          if (bottomTabs) {
+            console.log('  ❌ Tabs visible when unauthenticated');
+          } else {
+            console.log('  ✅ Tabs hidden when unauthenticated');
+          }
           
-          let headerOverlap = false;
-          if (authBtn && statusItems.length > 0) {
-            const authBox = await authBtn.boundingBox();
-            for (const item of statusItems) {
-              const itemBox = await item.boundingBox();
-              if (itemBox && authBox) {
-                // Check for horizontal overlap
-                const overlap = !(authBox.x + authBox.width < itemBox.x || itemBox.x + itemBox.width < authBox.x);
-                if (overlap && Math.abs(authBox.y - itemBox.y) < 20) {
-                  headerOverlap = true;
-                  break;
+          // Should NOT see the top nav
+          if (topNav) {
+            console.log('  ❌ Top nav visible when unauthenticated');
+          } else {
+            console.log('  ✅ Top nav hidden when unauthenticated');
+          }
+          
+          // Check login gate has no guest bypass
+          if (loginGate) {
+            const guestButton = await page.evaluate(() => {
+              const buttons = document.querySelectorAll('button');
+              for (const btn of buttons) {
+                if (btn.textContent.includes('訪客') || btn.textContent.includes('guest')) {
+                  return true;
                 }
               }
+              return false;
+            });
+            
+            if (guestButton) {
+              console.log('  ❌ Guest bypass button found');
+            } else {
+              console.log('  ✅ No guest bypass button');
+            }
+            
+            // Check login gate has no close button for dismissing
+            const closeButton = await loginGate.$('.modal__close');
+            if (closeButton) {
+              console.log('  ❌ Login gate has close button');
+            } else {
+              console.log('  ✅ Login gate cannot be dismissed');
+            }
+            
+            // Check login form renders
+            const loginForm = await loginGate.$('#auth-login.active');
+            if (loginForm) {
+              console.log('  ✅ Login form renders');
+            } else {
+              console.log('  ❌ Login form not found');
+            }
+            
+            // Check register form exists
+            await page.click('[data-tab="register"]');
+            await page.waitForTimeout(300);
+            const registerForm = await loginGate.$('#auth-register.active');
+            if (registerForm) {
+              console.log('  ✅ Register form renders');
+            } else {
+              console.log('  ❌ Register form not found');
             }
           }
-          
-          if (headerOverlap) {
-            console.log('  ❌ Header elements overlap');
-          } else {
-            console.log('  ✅ Header layout OK');
-          }
-        }
-        
-        // Test 4: Check tabs fit without overlap
-        const tabs = await page.$$('.tab-btn');
-        let tabOverlap = false;
-        
-        for (let i = 0; i < tabs.length - 1; i++) {
-          const box1 = await tabs[i].boundingBox();
-          const box2 = await tabs[i + 1].boundingBox();
-          if (box1 && box2) {
-            if (box1.x + box1.width > box2.x + 5) {
-              tabOverlap = true;
-              break;
-            }
-          }
-        }
-        
-        if (tabOverlap) {
-          console.log('  ❌ Tab buttons overlap');
         } else {
-          console.log(`  ✅ ${tabs.length} tabs fit without overlap`);
+          console.log('  ⚠️ No login gate found (may need backend for full test)');
         }
         
-        // Test 5: Check login modal renders
-        await page.click('.auth-btn');
-        await page.waitForTimeout(500);
+        // Test ISTQB page login gate
+        console.log(`\n  Testing ISTQB page...`);
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(1000);
         
-        const modal = await page.$('#auth-modal');
-        if (modal) {
-          const modalBox = await modal.boundingBox();
-          if (modalBox && modalBox.width > 0 && modalBox.height > 0) {
-            console.log('  ✅ Login modal renders');
-          } else {
-            console.log('  ❌ Login modal has no size');
-          }
+        const istqbLoginGate = await page.$('.istqb-login-gate');
+        const istqbAuthLoading = await page.$('.istqb-auth-loading');
+        const istqbTabs = await page.$('.istqb-tabs');
+        
+        if (istqbLoginGate || istqbAuthLoading) {
+          console.log('  ✅ ISTQB: Login gate or loading shown');
           
-          // Close modal
-          await page.click('.modal__close');
-          await page.waitForTimeout(300);
+          if (istqbTabs) {
+            console.log('  ❌ ISTQB tabs visible when unauthenticated');
+          } else {
+            console.log('  ✅ ISTQB tabs hidden when unauthenticated');
+          }
         } else {
-          console.log('  ❌ Login modal not found');
-        }
-        
-        // Test 6: Navigate through tabs
-        const tabNames = ['challenge', 'curriculum', 'guide', 'assessment'];
-        for (const tabName of tabNames) {
-          await page.click(`[data-tab="${tabName}"]`);
-          await page.waitForTimeout(300);
-          
-          const pageEl = await page.$(`#page-${tabName}.active`);
-          if (pageEl) {
-            console.log(`  ✅ Tab "${tabName}" works`);
-          } else {
-            console.log(`  ❌ Tab "${tabName}" failed`);
-          }
+          console.log('  ⚠️ ISTQB: No login gate found (may need backend for full test)');
         }
         
         // Take screenshot

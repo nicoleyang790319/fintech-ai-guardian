@@ -171,6 +171,34 @@ function assertEqual(actual, expected, message) {
 
 // ========== Test Cases ==========
 const tests = [
+  // Health endpoint (public)
+  test('GET /api/health returns ok without auth', async () => {
+    const req = createMockRequest('GET', '/api/health');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 200, 'Status code');
+    const body = await res.json();
+    assertEqual(body.status, 'ok', 'Health status');
+  }),
+  
+  // Auth gating tests
+  test('GET /api/progress without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/progress');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+  
+  test('GET /api/admin/overview without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/admin/overview');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+  
+  test('GET /api/admin/export.csv without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/admin/export.csv');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+
   // Registration Tests
   test('Registration with invalid invite code returns 403', async () => {
     const req = createMockRequest('POST', '/api/auth/register', {
