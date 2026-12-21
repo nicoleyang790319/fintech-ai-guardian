@@ -63,3 +63,17 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
   attempts INTEGER DEFAULT 0,
   reset_at INTEGER NOT NULL
 );
+
+-- Immutable self-assessments (Round 1 onboarding + Round 2 follow-up)
+CREATE TABLE IF NOT EXISTS self_assessments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL CHECK (round IN (1, 2)),
+  radar_scores_json TEXT NOT NULL,
+  assessment_5d_json TEXT NOT NULL,
+  submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, round)
+);
+
+CREATE INDEX IF NOT EXISTS idx_self_assessments_user ON self_assessments(user_id);
+CREATE INDEX IF NOT EXISTS idx_self_assessments_round ON self_assessments(round);

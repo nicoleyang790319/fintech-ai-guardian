@@ -1861,6 +1861,19 @@ body {
   color: var(--text-muted);
 }
 
+.member-assess-mobile {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .member-assess-mobile {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin-top: 0.35rem;
+  }
+}
+
 /* 錯題熱點 */
 .heatmap-list {
   display: flex;
@@ -2213,6 +2226,219 @@ body {
 
 .login-gate__footer a:hover {
   text-decoration: underline;
+}
+
+/* ========== v3.2: 首次自評與主管自評追蹤 ========== */
+.onboarding-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  padding: 0.85rem var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  background: #3f2a12;
+  border: 1px solid #b45309;
+  border-radius: var(--radius-md);
+  color: #fde68a;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.onboarding-banner__icon {
+  flex-shrink: 0;
+}
+
+.tab-btn--locked,
+.tab-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.istqb-link--locked {
+  opacity: 0.45;
+  pointer-events: auto;
+}
+
+.assessment-notice {
+  background: var(--bg-card);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md);
+  margin-bottom: var(--spacing-lg);
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.assessment-notice--warn {
+  border-left-color: var(--accent);
+}
+
+.assessment-notice--ok {
+  border-left-color: var(--secondary);
+}
+
+.assessment-help,
+.assessment-meta {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+  margin-bottom: var(--spacing-md);
+}
+
+.assessment-divider {
+  border: none;
+  border-top: 2px dashed var(--bg-hover);
+  margin: var(--spacing-xl) 0;
+}
+
+.assessment-submit-bar {
+  margin: var(--spacing-lg) 0 var(--spacing-xl);
+}
+
+.assessment-score-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  color: var(--text-secondary);
+}
+
+.assessment-readonly-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin-bottom: var(--spacing-md);
+}
+
+.assessment-readonly-item {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.assessment-readonly-item strong {
+  color: var(--text-primary);
+}
+
+.assessment-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--spacing-lg);
+}
+
+.assessment-compare-title {
+  margin: var(--spacing-md) 0 var(--spacing-sm);
+  color: var(--text-primary);
+}
+
+.assessment-compare-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: var(--spacing-md);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.kpi-grid--assessments {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.kpi-card__sub {
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.assess-badge {
+  display: inline-block;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.assess-badge--done {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.assess-badge--missing {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.assess-badge--pending {
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+
+.assess-badge--open {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.assess-badge--closed {
+  background: rgba(100, 116, 139, 0.25);
+  color: #cbd5e1;
+}
+
+.assessment-avg {
+  margin-top: 0.25rem;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.modal--wide {
+  max-width: 860px;
+}
+
+#member-table {
+  min-width: 980px;
+}
+
+.assessment-compare-table {
+  min-width: 0;
+  width: 100%;
+}
+
+.assessment-compare-table th,
+.assessment-compare-table td {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.assessment-compare-table th:nth-child(n+2),
+.assessment-compare-table td:nth-child(n+2) {
+  text-align: center;
+  white-space: nowrap;
+  width: 4.5rem;
+}
+
+@media (max-width: 479px) {
+  .modal--wide {
+    max-width: 100%;
+  }
+
+  .assessment-compare-table {
+    font-size: 0.75rem;
+  }
+
+  .assessment-compare-table th,
+  .assessment-compare-table td {
+    padding: 0.4rem 0.3rem;
+  }
+}
+
+@media (min-width: 768px) {
+  .assessment-compare-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
 }
 
 /* 桌面版登入閘門 */

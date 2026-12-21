@@ -13,6 +13,165 @@ const RATE_LIMIT_MAX_ATTEMPTS = 10;
 
 const DEFAULT_SQUADS = ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA'];
 
+const DIMENSION_KEYS = ['tech', 'problem', 'integration', 'data', 'collab'];
+
+// Round 2 window: 2027/06/01 00:00:00 ~ 2027/07/31 23:59:59 Asia/Taipei (UTC+8)
+const ROUND2_WINDOW = {
+  start: '2027-06-01',
+  end: '2027-07-31',
+  timezone: 'Asia/Taipei',
+  startUtc: '2027-05-31T16:00:00.000Z',
+  endUtc: '2027-07-31T15:59:59.999Z'
+};
+
+const ROUND2_START_MS = Date.parse(ROUND2_WINDOW.startUtc);
+const ROUND2_END_MS = Date.parse(ROUND2_WINDOW.endUtc);
+
+// Injectable clock for tests: env.NOW may be an ISO string or epoch ms
+function getNowMs(env) {
+  if (env && env.NOW !== undefined && env.NOW !== null && env.NOW !== '') {
+    if (typeof env.NOW === 'number' && Number.isFinite(env.NOW)) return env.NOW;
+    const parsed = Date.parse(String(env.NOW));
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+function getNowIso(env) {
+  return new Date(getNowMs(env)).toISOString();
+}
+
+function isRound2WindowOpen(nowMs) {
+  return nowMs >= ROUND2_START_MS && nowMs <= ROUND2_END_MS;
+}
+
+function computeRound2Status(nowMs, hasRound2) {
+  if (hasRound2) return 'completed';
+  if (nowMs < ROUND2_START_MS) return 'before_window';
+  if (nowMs > ROUND2_END_MS) return 'after_window';
+  return 'open';
+}
+
+function averageScore(values) {
+  if (!values || values.length === 0) return null;
+  const sum = values.reduce((acc, v) => acc + Number(v || 0), 0);
+  return Math.round((sum / values.length) * 10) / 10;
+}
+
+function parseJsonSafe(value, fallback) {
+  try {
+    return JSON.parse(value || '');
+  } catch {
+    return fallback;
+  }
+}
+
+function parseAssessmentRecord(row) {
+  if (!row) return null;
+  return {
+    radarScores: parseJsonSafe(row.radar_scores_json, []),
+    assessment5d: parseJsonSafe(row.assessment_5d_json, {}),
+    submittedAt: row.submitted_at
+  };
+}
+
+function toAdminAssessment(record) {
+  if (!record) return null;
+  const dimValues = DIMENSION_KEYS.map(k => record.assessment5d?.[k] || 0);
+  return {
+    submittedAt: record.submittedAt,
+    radarScores: record.radarScores,
+    assessment5d: record.assessment5d,
+    radarAvg: averageScore(record.radarScores),
+    dim5Avg: averageScore(dimValues)
+  };
+}
+
+function validateRadarScores(radarScores) {
+  if (!Array.isArray(radarScores) || radarScores.length !== 12) {
+    return '12 項能力自評必須完整填寫 12 題';
+  }
+  for (const score of radarScores) {
+    if (!Number.isInteger(score) || score < 1 || score > 4) {
+      return '12 項能力自評分數必須為 1 至 4 的整數';
+    }
+  }
+  return null;
+}
+
+function validateAssessment5d(assessment5d) {
+  if (!assessment5d || typeof assessment5d !== 'object' || Array.isArray(assessment5d)) {
+    return '5 大面向自評必須完整填寫';
+  }
+  for (const key of DIMENSION_KEYS) {
+    const score = assessment5d[key];
+    if (!Number.isInteger(score) || score < 1 || score > 5) {
+      return '5 大面向自評分數必須為 1 至 5 的整數';
+    }
+  }
+  return null;
+}
+
+async function loadUserAssessments(db, userId) {
+  const roundMap = { 1: null, 2: null };
+  try {
+    const rows = await db.prepare(`
+      SELECT round, radar_scores_json, assessment_5d_json, submitted_at
+      FROM self_assessments
+      WHERE user_id = ?
+    `).bind(userId).all();
+    for (const row of (rows.results || [])) {
+      if (row.round === 1 || row.round === 2) {
+        roundMap[row.round] = parseAssessmentRecord(row);
+      }
+    }
+  } catch {
+    // Table may not exist yet on older databases
+  }
+  return roundMap;
+}
+
+async function buildAssessmentSummary(db, userId, env) {
+  const rounds = await loadUserAssessments(db, userId);
+  const nowMs = getNowMs(env);
+  return {
+    round1: rounds[1],
+    round2: rounds[2],
+    requiresRound1: !rounds[1],
+    round2Window: {
+      start: ROUND2_WINDOW.start,
+      end: ROUND2_WINDOW.end,
+      timezone: ROUND2_WINDOW.timezone
+    },
+    round2Status: computeRound2Status(nowMs, !!rounds[2])
+  };
+}
+
+function serializeProgress(progress) {
+  if (!progress) {
+    return { xp: 0, level: 1, completedUnits: [], badges: [], radarScores: [], assessment5d: {} };
+  }
+  return {
+    xp: progress.xp || 0,
+    level: progress.level || 1,
+    completedUnits: parseJsonSafe(progress.completed_units_json, []),
+    stageScores: parseJsonSafe(progress.stage_scores_json, {}),
+    badges: parseJsonSafe(progress.badges_json, []),
+    radarScores: parseJsonSafe(progress.radar_scores_json, []),
+    assessment5d: parseJsonSafe(progress.assessment_5d_json, {}),
+    fullState: parseJsonSafe(progress.full_state_json, {})
+  };
+}
+
+async function requireSession(request, env) {
+  const sessionSecret = env.SESSION_SECRET;
+  if (!sessionSecret) return { error: jsonResponse({ error: '未登入' }, 401) };
+  const cookieHeader = request.headers.get('Cookie');
+  const session = await parseSessionCookie(cookieHeader, sessionSecret);
+  if (!session) return { error: jsonResponse({ error: '未登入' }, 401) };
+  return { session };
+}
+
 // Helper: Generate UUID v4
 function generateUUID() {
   return crypto.randomUUID();
@@ -260,11 +419,14 @@ async function handleRegister(request, env) {
   const cookie = await createSessionCookie(sessionPayload, sessionSecret, url);
   
   const squadOptions = await getSquadOptions(db);
+  const assessments = await buildAssessmentSummary(db, userId, env);
   
   return jsonResponse({
     success: true,
     user: { id: userId, email: normalizedEmail, name: name.trim(), squad: squad.trim(), role },
     progress: { xp: 0, level: 1, completedUnits: [], badges: [], radarScores: [], assessment5d: {} },
+    assessments,
+    requiresRound1: assessments.requiresRound1,
     squadOptions
   }, 201, { 'Set-Cookie': cookie });
 }
@@ -335,6 +497,7 @@ async function handleLogin(request, env) {
   const cookie = await createSessionCookie(sessionPayload, sessionSecret, url);
   
   const squadOptions = await getSquadOptions(db);
+  const assessments = await buildAssessmentSummary(db, user.id, env);
   
   return jsonResponse({
     success: true,
@@ -345,16 +508,9 @@ async function handleLogin(request, env) {
       squad: user.squad, 
       role: user.role 
     },
-    progress: progress ? {
-      xp: progress.xp || 0,
-      level: progress.level || 1,
-      completedUnits: JSON.parse(progress.completed_units_json || '[]'),
-      stageScores: JSON.parse(progress.stage_scores_json || '{}'),
-      badges: JSON.parse(progress.badges_json || '[]'),
-      radarScores: JSON.parse(progress.radar_scores_json || '[]'),
-      assessment5d: JSON.parse(progress.assessment_5d_json || '{}'),
-      fullState: JSON.parse(progress.full_state_json || '{}')
-    } : { xp: 0, level: 1, completedUnits: [], badges: [], radarScores: [], assessment5d: {} },
+    progress: serializeProgress(progress),
+    assessments,
+    requiresRound1: assessments.requiresRound1,
     squadOptions
   }, 200, { 'Set-Cookie': cookie });
 }
@@ -397,6 +553,7 @@ async function handleMe(request, env) {
   
   const progress = await db.prepare('SELECT * FROM user_progress WHERE user_id = ?').bind(user.id).first();
   const squadOptions = await getSquadOptions(db);
+  const assessments = await buildAssessmentSummary(db, user.id, env);
   
   return jsonResponse({
     user: { 
@@ -406,16 +563,9 @@ async function handleMe(request, env) {
       squad: user.squad, 
       role: user.role 
     },
-    progress: progress ? {
-      xp: progress.xp || 0,
-      level: progress.level || 1,
-      completedUnits: JSON.parse(progress.completed_units_json || '[]'),
-      stageScores: JSON.parse(progress.stage_scores_json || '{}'),
-      badges: JSON.parse(progress.badges_json || '[]'),
-      radarScores: JSON.parse(progress.radar_scores_json || '[]'),
-      assessment5d: JSON.parse(progress.assessment_5d_json || '{}'),
-      fullState: JSON.parse(progress.full_state_json || '{}')
-    } : { xp: 0, level: 1, completedUnits: [], badges: [], radarScores: [], assessment5d: {} },
+    progress: serializeProgress(progress),
+    assessments,
+    requiresRound1: assessments.requiresRound1,
     squadOptions
   });
 }
@@ -444,16 +594,7 @@ async function handleGetProgress(request, env) {
     });
   }
   
-  return jsonResponse({
-    xp: progress.xp || 0,
-    level: progress.level || 1,
-    completedUnits: JSON.parse(progress.completed_units_json || '[]'),
-    stageScores: JSON.parse(progress.stage_scores_json || '{}'),
-    badges: JSON.parse(progress.badges_json || '[]'),
-    radarScores: JSON.parse(progress.radar_scores_json || '[]'),
-    assessment5d: JSON.parse(progress.assessment_5d_json || '{}'),
-    fullState: JSON.parse(progress.full_state_json || '{}')
-  });
+  return jsonResponse(serializeProgress(progress));
 }
 
 // Handler: PUT /api/progress
@@ -478,11 +619,26 @@ async function handlePutProgress(request, env) {
     return jsonResponse({ error: '無效的請求格式' }, 400);
   }
   
-  const { xp, level, completedUnits, stageScores, badges, radarScores, assessment5d, fullState, quizAttempts } = body;
+  const { xp, level, completedUnits, stageScores, badges, fullState, quizAttempts } = body;
   
   const now = new Date().toISOString();
+
+  // Preserve immutable self-assessment scores; ignore client-supplied radar/5d values
+  const existing = await db.prepare(
+    'SELECT radar_scores_json, assessment_5d_json FROM user_progress WHERE user_id = ?'
+  ).bind(session.uid).first();
+  const preservedRadar = existing?.radar_scores_json || '[]';
+  const preserved5d = existing?.assessment_5d_json || '{}';
+
+  const sanitizedFullState = (fullState && typeof fullState === 'object' && !Array.isArray(fullState))
+    ? { ...fullState }
+    : {};
+  delete sanitizedFullState.abilityScores;
+  delete sanitizedFullState.dimensionScores;
+  delete sanitizedFullState.radarScores;
+  delete sanitizedFullState.assessment5d;
   
-  // Upsert progress
+  // Upsert progress without allowing radar/5d overwrite
   await db.prepare(`
     INSERT INTO user_progress (user_id, xp, level, completed_units_json, stage_scores_json, badges_json, radar_scores_json, assessment_5d_json, full_state_json, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -492,8 +648,6 @@ async function handlePutProgress(request, env) {
       completed_units_json = excluded.completed_units_json,
       stage_scores_json = excluded.stage_scores_json,
       badges_json = excluded.badges_json,
-      radar_scores_json = excluded.radar_scores_json,
-      assessment_5d_json = excluded.assessment_5d_json,
       full_state_json = excluded.full_state_json,
       updated_at = excluded.updated_at
   `).bind(
@@ -503,9 +657,9 @@ async function handlePutProgress(request, env) {
     JSON.stringify(completedUnits || []),
     JSON.stringify(stageScores || {}),
     JSON.stringify(badges || []),
-    JSON.stringify(radarScores || []),
-    JSON.stringify(assessment5d || {}),
-    JSON.stringify(fullState || {}),
+    preservedRadar,
+    preserved5d,
+    JSON.stringify(sanitizedFullState),
     now
   ).run();
   
@@ -530,6 +684,117 @@ async function handlePutProgress(request, env) {
   await db.prepare('UPDATE users SET last_active_at = ? WHERE id = ?').bind(now, session.uid).run();
   
   return jsonResponse({ success: true, updatedAt: now });
+}
+
+// Handler: GET /api/assessments/me
+async function handleGetMyAssessments(request, env) {
+  const db = env.DB;
+  if (!db) return jsonResponse({ error: '資料庫未設定' }, 500);
+
+  const auth = await requireSession(request, env);
+  if (auth.error) return auth.error;
+
+  const summary = await buildAssessmentSummary(db, auth.session.uid, env);
+  return jsonResponse(summary);
+}
+
+// Handler: POST /api/assessments
+async function handleSubmitAssessment(request, env) {
+  const db = env.DB;
+  if (!db) return jsonResponse({ error: '資料庫未設定' }, 500);
+
+  const auth = await requireSession(request, env);
+  if (auth.error) return auth.error;
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: '無效的請求格式' }, 400);
+  }
+
+  const round = Number(body?.round);
+  if (round !== 1 && round !== 2) {
+    return jsonResponse({ error: '自評次數必須為第 1 次或第 2 次' }, 400);
+  }
+
+  const radarError = validateRadarScores(body.radarScores);
+  if (radarError) return jsonResponse({ error: radarError }, 400);
+
+  const dimError = validateAssessment5d(body.assessment5d);
+  if (dimError) return jsonResponse({ error: dimError }, 400);
+
+  const existingRounds = await loadUserAssessments(db, auth.session.uid);
+  if (existingRounds[round]) {
+    return jsonResponse({ error: `第 ${round} 次自評已送出，無法再次修改` }, 409);
+  }
+
+  if (round === 2) {
+    if (!existingRounds[1]) {
+      return jsonResponse({ error: '請先完成第 1 次自評後，才能填寫第 2 次自評' }, 400);
+    }
+
+    const nowMs = getNowMs(env);
+    if (!isRound2WindowOpen(nowMs)) {
+      if (nowMs < ROUND2_START_MS) {
+        return jsonResponse({
+          error: '第 2 次自評尚未開放，開放期間為 2027/06/01 00:00:00 至 2027/07/31 23:59:59（台北時間）'
+        }, 403);
+      }
+      return jsonResponse({
+        error: '第 2 次自評已截止，開放期間為 2027/06/01 00:00:00 至 2027/07/31 23:59:59（台北時間）'
+      }, 403);
+    }
+  }
+
+  const submittedAt = getNowIso(env);
+  const radarJson = JSON.stringify(body.radarScores);
+  const dimJson = JSON.stringify({
+    tech: body.assessment5d.tech,
+    problem: body.assessment5d.problem,
+    integration: body.assessment5d.integration,
+    data: body.assessment5d.data,
+    collab: body.assessment5d.collab
+  });
+
+  try {
+    const insertResult = await db.prepare(`
+      INSERT INTO self_assessments (user_id, round, radar_scores_json, assessment_5d_json, submitted_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(auth.session.uid, round, radarJson, dimJson, submittedAt).run();
+    if (!insertResult?.meta?.changes) {
+      return jsonResponse({ error: `第 ${round} 次自評已送出，無法再次修改` }, 409);
+    }
+  } catch (e) {
+    const message = String(e?.message || '');
+    if (message.includes('UNIQUE') || message.includes('unique')) {
+      return jsonResponse({ error: `第 ${round} 次自評已送出，無法再次修改` }, 409);
+    }
+    throw e;
+  }
+
+  // Mirror latest submitted scores into user_progress for backward compatibility
+  const progress = await db.prepare('SELECT user_id FROM user_progress WHERE user_id = ?').bind(auth.session.uid).first();
+  if (progress) {
+    await db.prepare(`
+      UPDATE user_progress
+      SET radar_scores_json = ?, assessment_5d_json = ?, updated_at = ?
+      WHERE user_id = ?
+    `).bind(radarJson, dimJson, submittedAt, auth.session.uid).run();
+  } else {
+    await db.prepare(`
+      INSERT INTO user_progress (user_id, radar_scores_json, assessment_5d_json, updated_at)
+      VALUES (?, ?, ?, ?)
+    `).bind(auth.session.uid, radarJson, dimJson, submittedAt).run();
+  }
+
+  const assessments = await buildAssessmentSummary(db, auth.session.uid, env);
+  return jsonResponse({
+    success: true,
+    round,
+    submittedAt,
+    assessments
+  }, 201);
 }
 
 // Handler: GET /api/admin/overview
@@ -585,9 +850,36 @@ async function handleAdminOverview(request, env) {
   `).bind(...params).all();
   
   const memberList = members.results || [];
+
+  // Load immutable self-assessments for members in scope
+  let assessmentQuery = `
+    SELECT sa.user_id, sa.round, sa.radar_scores_json, sa.assessment_5d_json, sa.submitted_at
+    FROM self_assessments sa
+    JOIN users u ON sa.user_id = u.id
+    WHERE ${whereClause}
+  `;
+  let assessmentRows = { results: [] };
+  try {
+    assessmentRows = await db.prepare(assessmentQuery).bind(...params).all();
+  } catch {
+    assessmentRows = { results: [] };
+  }
+
+  const assessmentsByUser = {};
+  for (const row of (assessmentRows.results || [])) {
+    if (!assessmentsByUser[row.user_id]) {
+      assessmentsByUser[row.user_id] = { round1: null, round2: null };
+    }
+    const parsed = parseAssessmentRecord(row);
+    if (row.round === 1) assessmentsByUser[row.user_id].round1 = toAdminAssessment(parsed);
+    if (row.round === 2) assessmentsByUser[row.user_id].round2 = toAdminAssessment(parsed);
+  }
+
+  const nowMs = getNowMs(env);
+  const globalRound2Status = computeRound2Status(nowMs, false);
   
   // Calculate KPIs
-  const now = Date.now();
+  const now = nowMs;
   const sevenDaysAgo = now - (7 * 24 * 60 * 60 * 1000);
   
   let totalMembers = memberList.length;
@@ -598,6 +890,8 @@ async function handleAdminOverview(request, env) {
   let lagging = 0;
   let hasRadar = 0;
   let has5d = 0;
+  let round1Completed = 0;
+  let round2Completed = 0;
   let totalQuizAccuracy = 0;
   let membersWithQuiz = 0;
   
@@ -610,8 +904,10 @@ async function handleAdminOverview(request, env) {
     const completedUnits = JSON.parse(m.completed_units_json || '[]');
     const stageScores = JSON.parse(m.stage_scores_json || '{}');
     const badges = JSON.parse(m.badges_json || '[]');
-    const radarScores = JSON.parse(m.radar_scores_json || '[]');
-    const assessment5d = JSON.parse(m.assessment_5d_json || '{}');
+    const memberAssessments = assessmentsByUser[m.id] || { round1: null, round2: null };
+    const latestAssessment = memberAssessments.round2 || memberAssessments.round1;
+    const radarScores = latestAssessment?.radarScores || JSON.parse(m.radar_scores_json || '[]');
+    const assessment5d = latestAssessment?.assessment5d || JSON.parse(m.assessment_5d_json || '{}');
     
     const completedCount = completedUnits.length;
     const stagesCleared = Object.keys(stageScores).length;
@@ -630,6 +926,9 @@ async function handleAdminOverview(request, env) {
     } else if (completedCount < 8) { // Less than 50% of 15 units
       lagging++;
     }
+
+    if (memberAssessments.round1) round1Completed++;
+    if (memberAssessments.round2) round2Completed++;
     
     if (radarScores.length === 12 && radarScores.some(s => s > 0)) {
       hasRadar++;
@@ -643,6 +942,8 @@ async function handleAdminOverview(request, env) {
       Object.keys(dimSums).forEach(k => { dimSums[k] += (assessment5d[k] || 0); });
       dimCount++;
     }
+
+    const memberRound2Status = computeRound2Status(nowMs, !!memberAssessments.round2);
     
     return {
       id: m.id,
@@ -656,7 +957,12 @@ async function handleAdminOverview(request, env) {
       stagesClearedCount: stagesCleared,
       hasRadar: radarScores.length === 12 && radarScores.some(s => s > 0),
       has5dAssessment: dim5Filled,
-      lastActiveAt: m.last_active_at
+      lastActiveAt: m.last_active_at,
+      assessments: {
+        round1: memberAssessments.round1,
+        round2: memberAssessments.round2
+      },
+      round2Status: memberRound2Status
     };
   });
   
@@ -748,7 +1054,11 @@ async function handleAdminOverview(request, env) {
       notStarted,
       lagging,
       hasRadar,
-      has5dAssessment: has5d
+      has5dAssessment: has5d,
+      round1Completed,
+      round1CompletionRate: totalMembers > 0 ? Math.round((round1Completed / totalMembers) * 100) : 0,
+      round2Completed,
+      round2CompletionRate: totalMembers > 0 ? Math.round((round2Completed / totalMembers) * 100) : 0
     },
     members: memberDetails,
     wrongAnswerHeatmap,
@@ -758,7 +1068,13 @@ async function handleAdminOverview(request, env) {
     },
     squadBreakdown,
     currentUserRole: user.role,
-    currentUserSquad: user.squad
+    currentUserSquad: user.squad,
+    round2Window: {
+      start: ROUND2_WINDOW.start,
+      end: ROUND2_WINDOW.end,
+      timezone: ROUND2_WINDOW.timezone
+    },
+    round2Status: globalRound2Status
   });
 }
 
@@ -880,23 +1196,58 @@ async function handleAdminExportCSV(request, env) {
     WHERE ${whereClause}
     ORDER BY u.squad, u.name
   `).bind(...params).all();
+
+  let assessmentRows = { results: [] };
+  try {
+    assessmentRows = await db.prepare(`
+      SELECT sa.user_id, sa.round, sa.radar_scores_json, sa.assessment_5d_json, sa.submitted_at
+      FROM self_assessments sa
+      JOIN users u ON sa.user_id = u.id
+      WHERE ${whereClause}
+    `).bind(...params).all();
+  } catch {
+    assessmentRows = { results: [] };
+  }
+
+  const assessmentsByUser = {};
+  for (const row of (assessmentRows.results || [])) {
+    if (!assessmentsByUser[row.user_id]) {
+      assessmentsByUser[row.user_id] = { round1: null, round2: null };
+    }
+    const parsed = toAdminAssessment(parseAssessmentRecord(row));
+    if (row.round === 1) assessmentsByUser[row.user_id].round1 = parsed;
+    if (row.round === 2) assessmentsByUser[row.user_id].round2 = parsed;
+  }
+
+  const nowMs = getNowMs(env);
   
   // Build CSV with UTF-8 BOM
   const BOM = '\uFEFF';
-  const headers = ['姓名', 'Email', '小組', '角色', '等級', 'XP', '已完成單元數', '已過關數', '有雷達圖', '有5面向自評', '最後活躍時間'];
+  const headers = [
+    '姓名', 'Email', '小組', '角色', '等級', 'XP', '已完成單元數', '已過關數',
+    '有雷達圖', '有5面向自評', '最後活躍時間',
+    '第1次自評狀態', '第1次自評時間', '第1次12項平均', '第1次5面向平均',
+    '第2次自評狀態', '第2次自評時間', '第2次12項平均', '第2次5面向平均'
+  ];
   
   let csv = BOM + headers.join(',') + '\n';
   
   for (const m of (members.results || [])) {
     const completedUnits = JSON.parse(m.completed_units_json || '[]');
     const stageScores = JSON.parse(m.stage_scores_json || '{}');
-    const radarScores = JSON.parse(m.radar_scores_json || '[]');
-    const assessment5d = JSON.parse(m.assessment_5d_json || '{}');
+    const memberAssessments = assessmentsByUser[m.id] || { round1: null, round2: null };
+    const latest = memberAssessments.round2 || memberAssessments.round1;
+    const radarScores = latest?.radarScores || JSON.parse(m.radar_scores_json || '[]');
+    const assessment5d = latest?.assessment5d || JSON.parse(m.assessment_5d_json || '{}');
     
     const hasRadar = radarScores.length === 12 && radarScores.some(s => s > 0) ? '是' : '否';
     const has5d = Object.values(assessment5d).filter(v => v > 0).length === 5 ? '是' : '否';
     
     const roleMap = { member: '成員', lead: '組長', admin: '管理員' };
+    const round2Status = computeRound2Status(nowMs, !!memberAssessments.round2);
+    const round2StatusLabel = memberAssessments.round2
+      ? '已完成'
+      : (round2Status === 'before_window' ? '待開放' : (round2Status === 'open' ? '開放中未填' : '已結束未填'));
     
     const row = [
       `"${(m.name || '').replace(/"/g, '""')}"`,
@@ -909,7 +1260,15 @@ async function handleAdminExportCSV(request, env) {
       Object.keys(stageScores).length,
       hasRadar,
       has5d,
-      m.last_active_at || ''
+      m.last_active_at || '',
+      memberAssessments.round1 ? '已完成' : '未填寫',
+      memberAssessments.round1?.submittedAt || '',
+      memberAssessments.round1?.radarAvg ?? '',
+      memberAssessments.round1?.dim5Avg ?? '',
+      round2StatusLabel,
+      memberAssessments.round2?.submittedAt || '',
+      memberAssessments.round2?.radarAvg ?? '',
+      memberAssessments.round2?.dim5Avg ?? ''
     ];
     
     csv += row.join(',') + '\n';
@@ -923,6 +1282,17 @@ async function handleAdminExportCSV(request, env) {
     }
   });
 }
+
+// Named exports for unit tests (injectable clock + window helpers)
+export {
+  getNowMs,
+  getNowIso,
+  isRound2WindowOpen,
+  computeRound2Status,
+  ROUND2_WINDOW,
+  ROUND2_START_MS,
+  ROUND2_END_MS
+};
 
 // Main router
 export default {
@@ -968,6 +1338,12 @@ export default {
           response = await handleGetProgress(request, env);
         } else if (path === '/api/progress' && method === 'PUT') {
           response = await handlePutProgress(request, env);
+        }
+        // Self-assessment routes (authenticated, immutable after submit)
+        else if (path === '/api/assessments/me' && method === 'GET') {
+          response = await handleGetMyAssessments(request, env);
+        } else if (path === '/api/assessments' && method === 'POST') {
+          response = await handleSubmitAssessment(request, env);
         }
         // Admin routes (requires auth + role - returns 401/403 appropriately)
         else if (path === '/api/admin/overview' && method === 'GET') {

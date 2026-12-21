@@ -25,8 +25,10 @@
     completedUnits: [],
     completedStages: [],
     earnedBadges: [],
-    abilityScores: [...GAME_DATA.NICOLE_SCORES],
+    abilityScores: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     dimensionScores: { tech: 0, problem: 0, integration: 0, data: 0, collab: 0 },
+    draftRadarScores: [null, null, null, null, null, null, null, null, null, null, null, null],
+    draftAssessment5d: { tech: null, problem: null, integration: null, data: null, collab: null },
     answeredQuestions: {},
     stageAttempts: {},
     
@@ -38,8 +40,18 @@
     syncDebounceTimer: null,
     
     // v3.1: 認證狀態
-    authChecked: false
+    authChecked: false,
+
+    // v3.2: 兩輪自評
+    assessments: null,
+    requiresRound1: false
   };
+
+  const EMPTY_RADAR = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const EMPTY_DRAFT_RADAR = [null, null, null, null, null, null, null, null, null, null, null, null];
+  const EMPTY_DIMS = { tech: 0, problem: 0, integration: 0, data: 0, collab: 0 };
+  const EMPTY_DRAFT_DIMS = { tech: null, problem: null, integration: null, data: null, collab: null };
+  const DIM_KEYS = ['tech', 'problem', 'integration', 'data', 'collab'];
 
   // ========== DOM 快取 ==========
   const $ = (sel) => document.querySelector(sel);
@@ -75,8 +87,33 @@
     renderTopNav();
     renderBottomTabs();
     renderAllPages();
-    switchTab('challenge');
+    renderOnboardingBanner();
+    switchTab(state.requiresRound1 ? 'assessment' : 'challenge');
     setupEventListeners();
+  }
+
+  function renderOnboardingBanner() {
+    const existing = $('#onboarding-banner');
+    if (existing) existing.remove();
+    const container = $('.app-container');
+    if (container) container.classList.toggle('has-onboarding-banner', !!(state.user && state.requiresRound1));
+    if (!state.user || !state.requiresRound1) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'onboarding-banner';
+    banner.className = 'onboarding-banner';
+    banner.innerHTML = `
+      <div class="onboarding-banner__icon">📝</div>
+      <div class="onboarding-banner__text">
+        首次加入請先完成第 1 次能力自評表，送出後即鎖定存檔並解鎖所有學習與闖關功能。
+      </div>
+    `;
+    const main = $('.main-content');
+    if (main) {
+      main.insertBefore(banner, main.firstChild);
+    } else {
+      $('.app-container').appendChild(banner);
+    }
   }
   
   function renderLoadingScreen() {
@@ -100,6 +137,7 @@
       if (data.user) {
         state.user = data.user;
         state.squadOptions = data.squadOptions || state.squadOptions;
+        applyAssessmentSummary(data);
         
         // 合併雲端進度與本地進度
         if (data.progress) {
@@ -107,6 +145,8 @@
         }
       } else {
         state.user = null;
+        state.assessments = null;
+        state.requiresRound1 = false;
         state.squadOptions = data.squadOptions || state.squadOptions;
       }
     } catch (e) {
@@ -232,17 +272,15 @@
       });
     }
     
-    // 保留最新自評
-    if (cloudProgress.radarScores && cloudProgress.radarScores.length === 12) {
-      state.abilityScores = cloudProgress.radarScores;
-    }
-    
-    if (cloudProgress.assessment5d) {
-      Object.entries(cloudProgress.assessment5d).forEach(([key, value]) => {
-        if (value > 0) {
-          state.dimensionScores[key] = value;
-        }
-      });
+    // 僅在已送出正式自評後，才套用雲端分數
+    if (state.assessments && (state.assessments.round2 || state.assessments.round1)) {
+      const latest = state.assessments.round2 || state.assessments.round1;
+      if (latest.radarScores && latest.radarScores.length === 12) {
+        state.abilityScores = latest.radarScores;
+      }
+      if (latest.assessment5d) {
+        state.dimensionScores = { ...EMPTY_DIMS, ...latest.assessment5d };
+      }
     }
     
     // 完整狀態覆蓋（如果雲端更新）
@@ -352,6 +390,17 @@
 
   // ========== localStorage 管理 ==========
   function loadSaveData() {
+    const preserved = {
+      user: state.user,
+      squadOptions: state.squadOptions,
+      authChecked: state.authChecked,
+      assessments: state.assessments,
+      requiresRound1: state.requiresRound1,
+      currentTab: state.currentTab,
+      syncStatus: state.syncStatus,
+      pendingQuizAttempts: state.pendingQuizAttempts
+    };
+
     const v2Data = localStorage.getItem(GAME_DATA.STORAGE_KEY);
     const v1Data = localStorage.getItem(GAME_DATA.STORAGE_KEY_V1);
 
@@ -369,7 +418,6 @@
         state.level = v1.level || 1;
         state.completedStages = v1.completedStages || [];
         state.earnedBadges = v1.earnedBadges || [];
-        state.abilityScores = v1.abilityScores || [...GAME_DATA.NICOLE_SCORES];
         saveData();
         console.log('Migrated from v1 to v2');
       } catch (e) {
@@ -377,7 +425,61 @@
       }
     }
 
+    Object.assign(state, preserved);
+    applySubmittedScoresToState();
     state.level = calculateLevel(state.xp);
+  }
+
+  function applyAssessmentSummary(data) {
+    const summary = data?.assessments || null;
+    state.assessments = summary;
+    state.requiresRound1 = summary ? !!summary.requiresRound1 : !!data?.requiresRound1;
+    applySubmittedScoresToState();
+  }
+
+  function applySubmittedScoresToState() {
+    const latest = state.assessments?.round2 || state.assessments?.round1;
+    if (latest) {
+      state.abilityScores = Array.isArray(latest.radarScores) ? [...latest.radarScores] : [...EMPTY_RADAR];
+      state.dimensionScores = { ...EMPTY_DIMS, ...(latest.assessment5d || {}) };
+    } else {
+      state.abilityScores = [...EMPTY_RADAR];
+      state.dimensionScores = { ...EMPTY_DIMS };
+    }
+  }
+
+  function resetAssessmentDraft() {
+    state.draftRadarScores = [...EMPTY_DRAFT_RADAR];
+    state.draftAssessment5d = { ...EMPTY_DRAFT_DIMS };
+  }
+
+  function formatTaipeiDateTime(iso) {
+    if (!iso) return '-';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return iso;
+    return date.toLocaleString('zh-TW', {
+      timeZone: 'Asia/Taipei',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+  }
+
+  function formatTaipeiDate(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+  }
+
+  function averageOf(values) {
+    if (!values || values.length === 0) return null;
+    const sum = values.reduce((acc, v) => acc + Number(v || 0), 0);
+    return Math.round((sum / values.length) * 10) / 10;
   }
 
   function saveData() {
@@ -532,7 +634,7 @@
             <span class="status-item__value" id="xp-display">${state.xp}</span>
           </div>
         </div>
-        <a href="istqb.html" class="istqb-link" title="ISTQB CT-GenAI v1.1">
+        <a href="istqb.html" class="istqb-link ${state.requiresRound1 ? 'istqb-link--locked' : ''}" title="ISTQB CT-GenAI v1.1" onclick="return app.guardIstqbLink(event)">
           <span>🎓</span>
           <span class="istqb-link__text">ISTQB</span>
         </a>
@@ -654,6 +756,7 @@
       
       state.user = data.user;
       state.squadOptions = data.squadOptions || state.squadOptions;
+      applyAssessmentSummary(data);
       
       if (data.progress) {
         mergeCloudProgress(data.progress);
@@ -727,6 +830,8 @@
       
       state.user = data.user;
       state.squadOptions = data.squadOptions || state.squadOptions;
+      applyAssessmentSummary(data);
+      resetAssessmentDraft();
       
       // 關閉彈窗（如果有）
       const authModal = document.getElementById('auth-modal');
@@ -760,8 +865,11 @@
     state.completedUnits = [];
     state.completedStages = [];
     state.earnedBadges = [];
-    state.abilityScores = [...GAME_DATA.NICOLE_SCORES];
-    state.dimensionScores = { tech: 0, problem: 0, integration: 0, data: 0, collab: 0 };
+    state.abilityScores = [...EMPTY_RADAR];
+    state.dimensionScores = { ...EMPTY_DIMS };
+    resetAssessmentDraft();
+    state.assessments = null;
+    state.requiresRound1 = false;
     state.answeredQuestions = {};
     state.stageAttempts = {};
     state.stageFirstAttempts = {};
@@ -800,24 +908,24 @@
     const showDashboard = state.user && (state.user.role === 'admin' || state.user.role === 'lead');
     
     return `
-      <button class="tab-btn active" data-tab="challenge">
+      <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : 'active'}" data-tab="challenge" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">🏠</span>
         <span class="tab-btn__label">闘關</span>
       </button>
-      <button class="tab-btn" data-tab="curriculum">
+      <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : ''}" data-tab="curriculum" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">📖</span>
         <span class="tab-btn__label">課程</span>
       </button>
-      <button class="tab-btn" data-tab="guide">
+      <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : ''}" data-tab="guide" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">📚</span>
         <span class="tab-btn__label">寶典</span>
       </button>
-      <button class="tab-btn" data-tab="assessment">
+      <button class="tab-btn ${state.requiresRound1 ? 'active' : ''}" data-tab="assessment">
         <span class="tab-btn__icon">📊</span>
         <span class="tab-btn__label">自評</span>
       </button>
       ${showDashboard ? `
-      <button class="tab-btn" data-tab="dashboard">
+      <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : ''}" data-tab="dashboard" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">📈</span>
         <span class="tab-btn__label">團隊</span>
       </button>
@@ -845,7 +953,20 @@
   }
 
   // ========== 分頁切換 ==========
+  function guardIstqbLink(event) {
+    if (state.requiresRound1) {
+      event.preventDefault();
+      switchTab('assessment');
+      return false;
+    }
+    return true;
+  }
+
   function switchTab(tabId) {
+    if (state.requiresRound1 && tabId !== 'assessment') {
+      tabId = 'assessment';
+    }
+
     state.currentTab = tabId;
     state.currentStage = null;
     state.currentUnit = null;
@@ -972,6 +1093,19 @@
           <div class="kpi-card__label">平均 XP</div>
         </div>
       </div>
+
+      <div class="kpi-grid kpi-grid--assessments">
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.round1Completed ?? 0}/${kpis.totalMembers}</div>
+          <div class="kpi-card__label">第 1 次自評完成</div>
+          <div class="kpi-card__sub">${kpis.round1CompletionRate ?? 0}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card__value">${kpis.round2Completed ?? 0}/${kpis.totalMembers}</div>
+          <div class="kpi-card__label">第 2 次自評完成</div>
+          <div class="kpi-card__sub">${kpis.round2CompletionRate ?? 0}%</div>
+        </div>
+      </div>
       
       <div class="dashboard-section">
         <h3 class="dashboard-section__title">成員進度</h3>
@@ -983,31 +1117,15 @@
                 <th onclick="app.sortMembers('squad')">小組</th>
                 <th onclick="app.sortMembers('completedUnitsCount')">單元</th>
                 <th onclick="app.sortMembers('xp')">XP</th>
+                <th>第 1 次自評</th>
+                <th>第 2 次自評</th>
                 <th onclick="app.sortMembers('lastActiveAt')">最後活躍</th>
+                <th>自評</th>
                 ${currentUserRole === 'admin' ? '<th>操作</th>' : ''}
               </tr>
             </thead>
             <tbody>
-              ${members.map(m => `
-                <tr data-filter-status="${getFilterStatus(m)}" data-squad="${m.squad}">
-                  <td>
-                    <div class="member-name">
-                      ${m.name}
-                      ${m.role !== 'member' ? `<span class="role-badge role-badge--${m.role}">${m.role === 'admin' ? '管理' : '組長'}</span>` : ''}
-                    </div>
-                    <div class="member-email">${m.email}</div>
-                  </td>
-                  <td><span class="squad-badge squad-badge--sm">${m.squad}</span></td>
-                  <td>${m.completedUnitsCount}/15</td>
-                  <td>${m.xp}</td>
-                  <td>${formatLastActive(m.lastActiveAt)}</td>
-                  ${currentUserRole === 'admin' ? `
-                  <td>
-                    <button class="btn btn--sm" onclick="app.showAdminUserModal('${m.id}', '${m.name}', '${m.email}', '${m.squad}', '${m.role}')">編輯</button>
-                  </td>
-                  ` : ''}
-                </tr>
-              `).join('')}
+              ${members.map(m => renderMemberRow(m, currentUserRole)).join('')}
             </tbody>
           </table>
         </div>
@@ -1079,6 +1197,151 @@
     if (teamCapabilityAvg.radar && teamCapabilityAvg.radar.length > 0) {
       setTimeout(() => drawTeamRadar(teamCapabilityAvg.radar), 100);
     }
+  }
+
+  function renderMemberRow(m, currentUserRole) {
+    const round1 = m.assessments?.round1;
+    const round2 = m.assessments?.round2;
+    const growth = (round1 && round2 && round1.radarAvg != null && round2.radarAvg != null)
+      ? Math.round((round2.radarAvg - round1.radarAvg) * 10) / 10
+      : null;
+
+    return `
+      <tr data-filter-status="${getFilterStatus(m)}" data-squad="${m.squad}">
+        <td>
+          <div class="member-name">
+            ${m.name}
+            ${m.role !== 'member' ? `<span class="role-badge role-badge--${m.role}">${m.role === 'admin' ? '管理' : '組長'}</span>` : ''}
+          </div>
+                    <div class="member-email">${m.email}</div>
+                    <div class="member-assess-mobile">
+                      ${renderRound1Badge(round1)}
+                      ${renderRound2Badge(round2, m.round2Status)}
+                      <button class="btn btn--sm" onclick="app.showMemberAssessmentModal('${m.id}')">查看自評</button>
+                    </div>
+                  </td>
+        <td><span class="squad-badge squad-badge--sm">${m.squad}</span></td>
+        <td>${m.completedUnitsCount}/15</td>
+        <td>${m.xp}</td>
+        <td>${renderRound1Badge(round1)}</td>
+        <td>
+          ${renderRound2Badge(round2, m.round2Status)}
+          ${round2 ? `<div class="assessment-avg">均 ${round2.radarAvg ?? '-'} / ${round2.dim5Avg ?? '-'}${growth != null ? `（${growth > 0 ? '+' : ''}${growth}）` : ''}</div>` : (round1 ? `<div class="assessment-avg">均 ${round1.radarAvg ?? '-'} / ${round1.dim5Avg ?? '-'}</div>` : '')}
+        </td>
+        <td>${formatLastActive(m.lastActiveAt)}</td>
+        <td>
+          <button class="btn btn--sm" onclick="app.showMemberAssessmentModal('${m.id}')">查看自評</button>
+        </td>
+        ${currentUserRole === 'admin' ? `
+        <td>
+          <button class="btn btn--sm" onclick="app.showAdminUserModal('${m.id}', '${m.name}', '${m.email}', '${m.squad}', '${m.role}')">編輯</button>
+        </td>
+        ` : ''}
+      </tr>
+    `;
+  }
+
+  function renderRound1Badge(round1) {
+    if (round1) {
+      return `<span class="assess-badge assess-badge--done">已完成＋${formatTaipeiDate(round1.submittedAt)}</span>`;
+    }
+    return `<span class="assess-badge assess-badge--missing">未填寫</span>`;
+  }
+
+  function renderRound2Badge(round2, round2Status) {
+    if (round2) {
+      return `<span class="assess-badge assess-badge--done">已完成＋${formatTaipeiDate(round2.submittedAt)}</span>`;
+    }
+    if (round2Status === 'open') {
+      return `<span class="assess-badge assess-badge--open">開放中未填</span>`;
+    }
+    if (round2Status === 'after_window') {
+      return `<span class="assess-badge assess-badge--closed">已結束未填</span>`;
+    }
+    return `<span class="assess-badge assess-badge--pending">待開放</span>`;
+  }
+
+  function showMemberAssessmentModal(userId) {
+    const page = $('#page-dashboard');
+    const members = JSON.parse(page?.dataset.members || '[]');
+    const member = members.find(m => m.id === userId);
+    if (!member) return;
+
+    const existing = document.getElementById('member-assessment-modal');
+    if (existing) existing.remove();
+
+    const round1 = member.assessments?.round1;
+    const round2 = member.assessments?.round2;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'member-assessment-modal';
+    overlay.innerHTML = `
+      <div class="modal modal--wide">
+        <div class="modal__header">
+          <h2 class="modal__title">${member.name} 的自評紀錄</h2>
+          <button class="modal__close" onclick="document.getElementById('member-assessment-modal').remove()">&times;</button>
+        </div>
+        <div class="modal__body">
+          ${!round1 ? '<p class="text-muted">此成員尚未完成第 1 次自評。</p>' : renderAssessmentCompareTable(round1, round2)}
+        </div>
+        <div class="modal__footer">
+          <button class="btn btn--primary" onclick="document.getElementById('member-assessment-modal').remove()">關閉</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  function renderAssessmentCompareTable(round1, round2) {
+    const radarRows = GAME_DATA.ABILITIES.map((ability, i) => {
+      const s1 = round1?.radarScores?.[i];
+      const s2 = round2?.radarScores?.[i];
+      const delta = (s1 != null && s2 != null) ? s2 - s1 : null;
+      return `
+        <tr>
+          <td>${ability.id}. ${ability.name}</td>
+          <td>${s1 ?? '-'}</td>
+          <td>${round2 ? (s2 ?? '-') : '—'}</td>
+          <td>${delta == null ? '—' : `${delta > 0 ? '+' : ''}${delta}`}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const dimRows = GAME_DATA.PERSONAL_DIMENSIONS.map(dim => {
+      const s1 = round1?.assessment5d?.[dim.id];
+      const s2 = round2?.assessment5d?.[dim.id];
+      const delta = (s1 != null && s2 != null) ? s2 - s1 : null;
+      return `
+        <tr>
+          <td>${dim.name}</td>
+          <td>${s1 ?? '-'}</td>
+          <td>${round2 ? (s2 ?? '-') : '—'}</td>
+          <td>${delta == null ? '—' : `${delta > 0 ? '+' : ''}${delta}`}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="assessment-compare-meta">
+        <div>第 1 次：${round1 ? formatTaipeiDateTime(round1.submittedAt) : '未填寫'}（台北時間）</div>
+        <div>第 2 次：${round2 ? formatTaipeiDateTime(round2.submittedAt) : '尚未送出'} ${round2 ? '（台北時間）' : ''}</div>
+      </div>
+      <h4 class="assessment-compare-title">12 項能力自評（1–4）</h4>
+      <div class="member-table-wrapper">
+        <table class="member-table assessment-compare-table">
+          <thead><tr><th>項目</th><th>第 1 次</th><th>第 2 次</th><th>變化</th></tr></thead>
+          <tbody>${radarRows}</tbody>
+        </table>
+      </div>
+      <h4 class="assessment-compare-title">5 大面向自評（1–5）</h4>
+      <div class="member-table-wrapper">
+        <table class="member-table assessment-compare-table">
+          <thead><tr><th>面向</th><th>第 1 次</th><th>第 2 次</th><th>變化</th></tr></thead>
+          <tbody>${dimRows}</tbody>
+        </table>
+      </div>
+    `;
   }
 
   function getFilterStatus(member) {
@@ -1167,26 +1430,7 @@
     });
     
     const tbody = $('#member-table tbody');
-    tbody.innerHTML = members.map(m => `
-      <tr data-filter-status="${getFilterStatus(m)}" data-squad="${m.squad}">
-        <td>
-          <div class="member-name">
-            ${m.name}
-            ${m.role !== 'member' ? `<span class="role-badge role-badge--${m.role}">${m.role === 'admin' ? '管理' : '組長'}</span>` : ''}
-          </div>
-          <div class="member-email">${m.email}</div>
-        </td>
-        <td><span class="squad-badge squad-badge--sm">${m.squad}</span></td>
-        <td>${m.completedUnitsCount}/15</td>
-        <td>${m.xp}</td>
-        <td>${formatLastActive(m.lastActiveAt)}</td>
-        ${currentUserRole === 'admin' ? `
-        <td>
-          <button class="btn btn--sm" onclick="app.showAdminUserModal('${m.id}', '${m.name}', '${m.email}', '${m.squad}', '${m.role}')">編輯</button>
-        </td>
-        ` : ''}
-      </tr>
-    `).join('');
+    tbody.innerHTML = members.map(m => renderMemberRow(m, currentUserRole)).join('');
     
     page.dataset.members = JSON.stringify(members);
   }
@@ -2169,64 +2413,208 @@
   }
 
   // ========== 能力自評頁面 ==========
+  function getAssessmentMode() {
+    const summary = state.assessments || {};
+    if (!summary.round1) return 'round1_form';
+    if (summary.round2) return 'completed';
+    if (summary.round2Status === 'open') return 'round2_form';
+    if (summary.round2Status === 'after_window') return 'round2_closed';
+    return 'round1_locked';
+  }
+
   function renderAssessmentPage() {
     const page = $('#page-assessment');
-    
+    const mode = getAssessmentMode();
+    const summary = state.assessments || {};
+
+    if (mode === 'round1_form' || mode === 'round2_form') {
+      if (!state.draftRadarScores || state.draftRadarScores.length !== 12) {
+        resetAssessmentDraft();
+      }
+    }
+
     page.innerHTML = `
       <h2 class="section-title">📊 能力自評</h2>
-      
-      <!-- 12 項能力雷達圖（1-4 分制）-->
+      ${renderAssessmentStatusNotice(mode, summary)}
+      ${mode === 'round1_form' || mode === 'round2_form' ? renderAssessmentEditor(mode, summary) : ''}
+      ${mode === 'round1_locked' || mode === 'round2_closed' || mode === 'completed' ? renderAssessmentReadonly(mode, summary) : ''}
+    `;
+
+    if (mode === 'round1_form' || mode === 'round2_form') {
+      renderAbilityForm(true);
+      renderDimensionForm(true);
+      drawAbilityRadar(state.draftRadarScores.map(s => s || 0));
+    } else {
+      const latest = summary.round2 || summary.round1;
+      if (latest) {
+        drawAbilityRadar(latest.radarScores);
+        if ($('#dimension-radar')) {
+          drawDimensionRadar(latest.assessment5d);
+        }
+        if (summary.round1 && $('#ability-radar-round1')) {
+          drawAbilityRadar(summary.round1.radarScores, 'ability-radar-round1');
+        }
+        if (summary.round2 && $('#ability-radar-round2')) {
+          drawAbilityRadar(summary.round2.radarScores, 'ability-radar-round2');
+        }
+      }
+    }
+  }
+
+  function renderAssessmentStatusNotice(mode, summary) {
+    if (mode === 'round1_form') {
+      return `
+        <div class="assessment-notice assessment-notice--warn">
+          請完整填寫 12 項能力自評與 5 大面向自評後，按下送出。送出後即鎖定存檔，無法再修改。
+        </div>
+      `;
+    }
+    if (mode === 'round1_locked') {
+      return `
+        <div class="assessment-notice">
+          第 1 次自評已於 ${formatTaipeiDateTime(summary.round1.submittedAt)}（台北時間）送出並鎖定。
+          第 2 次追蹤後測將於 <strong>2027/06/01 ～ 2027/07/31</strong> 開放，已送出的自評無法修改。
+        </div>
+      `;
+    }
+    if (mode === 'round2_form') {
+      return `
+        <div class="assessment-notice assessment-notice--warn">
+          第 2 次追蹤後測開放中（2027/06/01 ～ 2027/07/31）。請重新完整填寫後送出；送出後不可修改。下方可對照第 1 次結果。
+        </div>
+      `;
+    }
+    if (mode === 'round2_closed') {
+      return `
+        <div class="assessment-notice">
+          第 2 次自評開放期間（2027/06/01 ～ 2027/07/31）已結束。第 1 次自評維持唯讀存檔，無法再修改。
+        </div>
+      `;
+    }
+    return `
+      <div class="assessment-notice assessment-notice--ok">
+        兩次自評皆已送出並永久鎖定。以下為第 1 次與第 2 次的分數對照。
+      </div>
+    `;
+  }
+
+  function renderAssessmentEditor(mode, summary) {
+    const round = mode === 'round2_form' ? 2 : 1;
+    return `
+      ${mode === 'round2_form' && summary.round1 ? `
+        <div class="guide-section">
+          <h3 class="guide-section__title">第 1 次自評（唯讀對照）</h3>
+          <p class="assessment-meta">送出時間：${formatTaipeiDateTime(summary.round1.submittedAt)}（台北時間）</p>
+          ${renderScoreSummary(summary.round1)}
+        </div>
+        <hr class="assessment-divider">
+      ` : ''}
       <div class="guide-section">
         <h3 class="guide-section__title">
           🎯 指引 12 項能力自評
           <span class="guide-section__source">1-4 分制</span>
         </h3>
-        <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: var(--spacing-md);">
-          依指引表 2 的 12 項能力進行自評，預載 Nicole（QA Lead）的分數作為參考。
-        </p>
+        <p class="assessment-help">請依目前實際能力逐項選擇，所有題目皆須填寫後才能送出。</p>
         <div class="radar-container">
           <canvas id="ability-radar" width="300" height="300"></canvas>
         </div>
         <div class="assessment-form" id="ability-form"></div>
       </div>
-      
-      <!-- 分隔線 -->
-      <hr style="border: none; border-top: 2px dashed var(--bg-hover); margin: var(--spacing-xl) 0;">
-      
-      <!-- 5 大面向自評（1-5 分制）-->
+      <hr class="assessment-divider">
       <div class="guide-section">
         <h3 class="guide-section__title">
           📈 附表：個人 AI 能力評估（5 大面向）
           <span class="guide-section__source">1-5 分制</span>
         </h3>
-        <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: var(--spacing-md);">
+        <p class="assessment-help">
           此評估旨在了解個人於各能力面向之現況程度，無標準答案，請依實際理解程度填答。
-          <br><span style="color: var(--text-muted);">簡化版，完整題組請見附表「個人 AI 能力評估表單」</span>
         </p>
         <div class="assessment-form" id="dimension-form"></div>
-        
-        <div id="dimension-result" style="margin-top: var(--spacing-lg); display: none;">
-          <h4 style="color: var(--text-primary); margin-bottom: var(--spacing-md);">📊 評估結果</h4>
+      </div>
+      <div id="assessment-submit-error" class="form-error"></div>
+      <div class="assessment-submit-bar">
+        <button class="btn btn--primary btn--block" onclick="app.confirmSubmitAssessment(${round})">
+          送出第 ${round} 次自評（送出後不可修改）
+        </button>
+      </div>
+    `;
+  }
+
+  function renderAssessmentReadonly(mode, summary) {
+    const round1 = summary.round1;
+    const round2 = summary.round2;
+    if (mode === 'completed') {
+      return `
+        <div class="assessment-compare-grid">
+          <div class="guide-section">
+            <h3 class="guide-section__title">第 1 次・首次加入前測</h3>
+            <p class="assessment-meta">送出時間：${formatTaipeiDateTime(round1.submittedAt)}（台北時間）</p>
+            <div class="radar-container"><canvas id="ability-radar-round1" width="280" height="280"></canvas></div>
+            ${renderScoreSummary(round1)}
+          </div>
+          <div class="guide-section">
+            <h3 class="guide-section__title">第 2 次・追蹤後測</h3>
+            <p class="assessment-meta">送出時間：${formatTaipeiDateTime(round2.submittedAt)}（台北時間）</p>
+            <div class="radar-container"><canvas id="ability-radar-round2" width="280" height="280"></canvas></div>
+            ${renderScoreSummary(round2)}
+          </div>
+        </div>
+        <div class="guide-section">
+          <h3 class="guide-section__title">第 1 次 vs 第 2 次</h3>
+          ${renderAssessmentCompareTable(round1, round2)}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="guide-section">
+        <h3 class="guide-section__title">第 1 次・首次加入前測（已鎖定）</h3>
+        <p class="assessment-meta">送出時間：${formatTaipeiDateTime(round1.submittedAt)}（台北時間）</p>
+        <div class="radar-container">
+          <canvas id="ability-radar" width="300" height="300"></canvas>
+        </div>
+        ${renderScoreSummary(round1)}
+        <div id="dimension-result" style="margin-top: var(--spacing-lg);">
+          <h4 style="color: var(--text-primary); margin-bottom: var(--spacing-md);">📊 5 大面向結果</h4>
           <div class="radar-container">
             <canvas id="dimension-radar" width="300" height="300"></canvas>
           </div>
-          <div id="dimension-interpretation"></div>
         </div>
       </div>
     `;
-    
-    renderAbilityForm();
-    renderDimensionForm();
-    drawAbilityRadar();
-    
-    if (Object.values(state.dimensionScores).some(v => v > 0)) {
-      showDimensionResult();
-    }
   }
 
-  function renderAbilityForm() {
+  function renderScoreSummary(record) {
+    const radarAvg = averageOf(record.radarScores || []);
+    const dimAvg = averageOf(DIM_KEYS.map(k => record.assessment5d?.[k] || 0));
+    return `
+      <div class="assessment-score-summary">
+        <div>12 項平均：<strong>${radarAvg ?? '-'}</strong></div>
+        <div>5 面向平均：<strong>${dimAvg ?? '-'}</strong></div>
+      </div>
+      <div class="assessment-readonly-list">
+        ${GAME_DATA.ABILITIES.map((ability, i) => `
+          <div class="assessment-readonly-item">
+            <span>${ability.id}. ${ability.name}</span>
+            <strong>${record.radarScores?.[i] ?? '-'}</strong>
+          </div>
+        `).join('')}
+      </div>
+      <div class="assessment-readonly-list">
+        ${GAME_DATA.PERSONAL_DIMENSIONS.map(dim => `
+          <div class="assessment-readonly-item">
+            <span>${dim.name}</span>
+            <strong>${record.assessment5d?.[dim.id] ?? '-'}</strong>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function renderAbilityForm(editable) {
     const container = $('#ability-form');
     if (!container) return;
+    const scores = editable ? state.draftRadarScores : state.abilityScores;
     
     container.innerHTML = GAME_DATA.ABILITIES.map((ability, i) => `
       <div class="assessment-item">
@@ -2238,8 +2626,8 @@
         </div>
         <div class="rating-buttons">
           ${[1, 2, 3, 4].map(score => `
-            <button class="rating-btn ${state.abilityScores[i] === score ? 'selected' : ''}" 
-                    onclick="app.setAbilityScore(${i}, ${score})">
+            <button class="rating-btn ${scores[i] === score ? 'selected' : ''}" 
+                    ${editable ? `onclick="app.setAbilityScore(${i}, ${score})"` : 'disabled'}>
               <span class="rating-btn__score">${score}</span>
               ${GAME_DATA.SCORE_LABELS[score - 1]}
             </button>
@@ -2250,15 +2638,16 @@
   }
 
   function setAbilityScore(index, score) {
-    state.abilityScores[index] = score;
-    saveData();
-    renderAbilityForm();
-    drawAbilityRadar();
+    if (getAssessmentMode() !== 'round1_form' && getAssessmentMode() !== 'round2_form') return;
+    state.draftRadarScores[index] = score;
+    renderAbilityForm(true);
+    drawAbilityRadar(state.draftRadarScores.map(s => s || 0));
   }
 
-  function renderDimensionForm() {
+  function renderDimensionForm(editable) {
     const container = $('#dimension-form');
     if (!container) return;
+    const scores = editable ? state.draftAssessment5d : state.dimensionScores;
     
     container.innerHTML = GAME_DATA.PERSONAL_DIMENSIONS.map(dim => `
       <div class="assessment-item">
@@ -2271,8 +2660,8 @@
         </div>
         <div class="rating-buttons">
           ${[1, 2, 3, 4, 5].map(score => `
-            <button class="rating-btn ${state.dimensionScores[dim.id] === score ? 'selected' : ''}" 
-                    onclick="app.setDimensionScore('${dim.id}', ${score})">
+            <button class="rating-btn ${scores[dim.id] === score ? 'selected' : ''}" 
+                    ${editable ? `onclick="app.setDimensionScore('${dim.id}', ${score})"` : 'disabled'}>
               <span class="rating-btn__score">${score}</span>
               ${GAME_DATA.DIMENSION_LABELS[score - 1]}
             </button>
@@ -2283,11 +2672,91 @@
   }
 
   function setDimensionScore(dimId, score) {
-    state.dimensionScores[dimId] = score;
-    saveData();
-    renderDimensionForm();
-    showDimensionResult();
-    checkBadges();
+    if (getAssessmentMode() !== 'round1_form' && getAssessmentMode() !== 'round2_form') return;
+    state.draftAssessment5d[dimId] = score;
+    renderDimensionForm(true);
+  }
+
+  function isDraftComplete() {
+    const radarDone = state.draftRadarScores.every(s => Number.isInteger(s) && s >= 1 && s <= 4);
+    const dimDone = DIM_KEYS.every(k => Number.isInteger(state.draftAssessment5d[k]) && state.draftAssessment5d[k] >= 1 && state.draftAssessment5d[k] <= 5);
+    return radarDone && dimDone;
+  }
+
+  function confirmSubmitAssessment(round) {
+    const errorEl = $('#assessment-submit-error');
+    if (errorEl) errorEl.textContent = '';
+
+    if (!isDraftComplete()) {
+      if (errorEl) errorEl.textContent = '請完成全部 12 項能力自評與 5 大面向自評後再送出。';
+      return;
+    }
+
+    const existing = document.getElementById('assessment-confirm-modal');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'assessment-confirm-modal';
+    overlay.innerHTML = `
+      <div class="modal">
+        <div class="modal__header">
+          <h2 class="modal__title">確認送出第 ${round} 次自評</h2>
+          <button class="modal__close" onclick="document.getElementById('assessment-confirm-modal').remove()">&times;</button>
+        </div>
+        <div class="modal__body">
+          <p>送出後將立即鎖定存檔，無法再修改。確定要送出第 ${round} 次自評嗎？</p>
+        </div>
+        <div class="modal__footer">
+          <button class="btn btn--secondary" onclick="document.getElementById('assessment-confirm-modal').remove()">取消</button>
+          <button class="btn btn--primary" onclick="app.submitAssessment(${round})">確認送出</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  async function submitAssessment(round) {
+    const modal = document.getElementById('assessment-confirm-modal');
+    if (modal) modal.remove();
+
+    const errorEl = $('#assessment-submit-error');
+    try {
+      const response = await fetch('/api/assessments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          round,
+          radarScores: state.draftRadarScores,
+          assessment5d: state.draftAssessment5d
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        if (errorEl) errorEl.textContent = data.error || '送出失敗';
+        return;
+      }
+
+      applyAssessmentSummary(data);
+      resetAssessmentDraft();
+      renderOnboardingBanner();
+      updateBottomTabs();
+      renderTopNavRefreshLock();
+      checkBadges();
+      renderAssessmentPage();
+      if (!state.requiresRound1) {
+        switchTab('assessment');
+      }
+    } catch (e) {
+      if (errorEl) errorEl.textContent = '網路錯誤，請稍後再試';
+    }
+  }
+
+  function renderTopNavRefreshLock() {
+    const link = $('.istqb-link');
+    if (!link) return;
+    link.classList.toggle('istqb-link--locked', !!state.requiresRound1);
   }
 
   function showDimensionResult() {
@@ -2304,6 +2773,7 @@
     drawDimensionRadar();
     
     const interpretation = $('#dimension-interpretation');
+    if (!interpretation) return;
     interpretation.innerHTML = GAME_DATA.PERSONAL_DIMENSIONS.map(dim => {
       const score = state.dimensionScores[dim.id];
       let level, color;
@@ -2327,9 +2797,10 @@
   }
 
   // ========== 雷達圖繪製 ==========
-  function drawAbilityRadar() {
-    const canvas = document.getElementById('ability-radar');
+  function drawAbilityRadar(scores, canvasId = 'ability-radar') {
+    const canvas = document.getElementById(canvasId);
     if (!canvas) return;
+    const radarScores = Array.isArray(scores) ? scores : state.abilityScores;
     
     const ctx = canvas.getContext('2d');
     const centerX = canvas.width / 2;
@@ -2364,9 +2835,9 @@
     }
     
     ctx.beginPath();
-    state.abilityScores.forEach((score, i) => {
+    radarScores.forEach((score, i) => {
       const angle = i * angleStep - Math.PI / 2;
-      const r = (score / 4) * radius;
+      const r = ((score || 0) / 4) * radius;
       const x = centerX + r * Math.cos(angle);
       const y = centerY + r * Math.sin(angle);
       if (i === 0) ctx.moveTo(x, y);
@@ -2391,9 +2862,10 @@
     });
   }
 
-  function drawDimensionRadar() {
+  function drawDimensionRadar(dimensionScores) {
     const canvas = document.getElementById('dimension-radar');
     if (!canvas) return;
+    const dims = dimensionScores || state.dimensionScores;
     
     const ctx = canvas.getContext('2d');
     const centerX = canvas.width / 2;
@@ -2427,7 +2899,7 @@
       ctx.stroke();
     }
     
-    const scores = GAME_DATA.PERSONAL_DIMENSIONS.map(d => state.dimensionScores[d.id] || 0);
+    const scores = GAME_DATA.PERSONAL_DIMENSIONS.map(d => dims[d.id] || 0);
     ctx.beginPath();
     scores.forEach((score, i) => {
       const angle = i * angleStep - Math.PI / 2;
@@ -2481,6 +2953,10 @@
     toggleAccordion,
     setAbilityScore,
     setDimensionScore,
+    confirmSubmitAssessment,
+    submitAssessment,
+    guardIstqbLink,
+    showMemberAssessmentModal,
     // v3: 團隊功能
     showAuthModal,
     switchAuthTab,

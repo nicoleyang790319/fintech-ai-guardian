@@ -250,24 +250,60 @@ async function runVisualTests() {
           console.log('  ⚠️ ISTQB: No login gate found (may need backend for full test)');
         }
 
-        // Test already-logged-in /istqb load path (mock /api/auth/me)
-        console.log(`\n  Testing already-logged-in ISTQB load...`);
-        await page.route('**/api/auth/me', async (route) => {
+        const completedAssessments = {
+          round1: {
+            radarScores: [2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1],
+            assessment5d: { tech: 3, problem: 4, integration: 2, data: 5, collab: 3 },
+            submittedAt: '2026-12-21T04:00:00.000Z'
+          },
+          round2: null,
+          requiresRound1: false,
+          round2Window: { start: '2027-06-01', end: '2027-07-31', timezone: 'Asia/Taipei' },
+          round2Status: 'before_window'
+        };
+
+        const pendingAssessments = {
+          round1: null,
+          round2: null,
+          requiresRound1: true,
+          round2Window: { start: '2027-06-01', end: '2027-07-31', timezone: 'Asia/Taipei' },
+          round2Status: 'before_window'
+        };
+
+        async function mockAuthMe(assessments, role = 'member') {
+          await page.unroute('**/api/auth/me').catch(() => {});
+          await page.route('**/api/auth/me', async (route) => {
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                user: {
+                  id: 'test-user',
+                  email: role === 'admin' ? 'admin@example.com' : 'member@example.com',
+                  name: role === 'admin' ? 'Admin User' : 'Member User',
+                  squad: 'Fintech QA',
+                  role
+                },
+                progress: { xp: 0, level: 1, completedUnits: [], badges: [], radarScores: [], assessment5d: {} },
+                assessments,
+                requiresRound1: assessments.requiresRound1,
+                squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA']
+              })
+            });
+          });
+        }
+
+        await page.route('**/api/progress', async (route) => {
           await route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({
-              user: {
-                id: 'test-user',
-                email: 'member@example.com',
-                name: 'Member User',
-                squad: 'Fintech QA',
-                role: 'member'
-              },
-              squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA']
-            })
+            body: JSON.stringify({ success: true })
           });
         });
+
+        // Test already-logged-in /istqb load path (mock /api/auth/me)
+        console.log(`\n  Testing already-logged-in ISTQB load...`);
+        await mockAuthMe(completedAssessments);
 
         await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
         await page.waitForTimeout(800);
@@ -289,9 +325,144 @@ async function runVisualTests() {
           console.log('  ❌ Already-logged-in /istqb missing header or tabs');
         }
 
-        await page.unroute('**/api/auth/me');
-
         const loggedInIstqbOk = !stuckLoading && !!istqbHeader && !!istqbTabsLoggedIn;
+
+        // Round 1 required: ISTQB blocked
+        console.log(`\n  Testing ISTQB Round 1 gate...`);
+        await mockAuthMe(pendingAssessments);
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(600);
+        const istqbGateText = await page.evaluate(() => document.body.innerText);
+        const istqbRound1Btn = await page.$('a[href="index.html"]');
+        const istqbBlocked = istqbGateText.includes('請先完成第 1 次能力自評') && !!istqbRound1Btn;
+        if (istqbBlocked) {
+          console.log('  ✅ ISTQB blocked until Round 1 is submitted');
+        } else {
+          console.log('  ❌ ISTQB Round 1 gate missing');
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-istqb-round1-${viewport.name}.png`), fullPage: false });
+
+        // Round 1 required: main app onboarding
+        console.log(`\n  Testing main app Round 1 onboarding...`);
+        await mockAuthMe(pendingAssessments);
+        await page.goto(`http://localhost:${serverPort}/`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(800);
+        const onboardingBanner = await page.$('#onboarding-banner');
+        const assessmentPage = await page.$('#page-assessment.active');
+        const lockedTabs = await page.$$('.tab-btn--locked');
+        const submitBtn = await page.evaluate(() => document.body.innerText.includes('送出第 1 次自評'));
+        const prefilledNicole = await page.evaluate(() => {
+          const selected = document.querySelectorAll('#ability-form .rating-btn.selected');
+          return selected.length > 0;
+        });
+        const overlapIssue = await page.evaluate(() => {
+          const banner = document.getElementById('onboarding-banner');
+          const nav = document.querySelector('.top-nav');
+          if (!banner || !nav) return false;
+          const b = banner.getBoundingClientRect();
+          const n = nav.getBoundingClientRect();
+          return b.top < n.bottom - 1;
+        });
+
+        if (onboardingBanner && assessmentPage && lockedTabs.length >= 3 && submitBtn && !prefilledNicole && !overlapIssue) {
+          console.log('  ✅ Round 1 onboarding locks tabs, shows banner, and starts empty');
+        } else {
+          console.log(`  ❌ Round 1 onboarding UI issue banner=${!!onboardingBanner} page=${!!assessmentPage} locked=${lockedTabs.length} submit=${submitBtn} prefilled=${prefilledNicole} overlap=${overlapIssue}`);
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-round1-${viewport.name}.png`), fullPage: true });
+
+        // Manager dashboard assessment visibility
+        console.log(`\n  Testing manager dashboard assessments...`);
+        await mockAuthMe(completedAssessments, 'admin');
+        await page.route('**/api/admin/overview', async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              kpis: {
+                totalMembers: 2,
+                activeIn7Days: 1,
+                avgCompletionPercent: 20,
+                avgXP: 100,
+                notStarted: 1,
+                lagging: 0,
+                round1Completed: 1,
+                round1CompletionRate: 50,
+                round2Completed: 0,
+                round2CompletionRate: 0
+              },
+              members: [
+                {
+                  id: 'm1',
+                  name: 'Member User',
+                  email: 'member@example.com',
+                  squad: 'Fintech QA',
+                  role: 'member',
+                  completedUnitsCount: 3,
+                  xp: 200,
+                  lastActiveAt: '2026-12-21T04:00:00.000Z',
+                  round2Status: 'before_window',
+                  assessments: {
+                    round1: {
+                      submittedAt: '2026-12-21T04:00:00.000Z',
+                      radarScores: [2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1],
+                      assessment5d: { tech: 3, problem: 4, integration: 2, data: 5, collab: 3 },
+                      radarAvg: 2.5,
+                      dim5Avg: 3.4
+                    },
+                    round2: null
+                  }
+                },
+                {
+                  id: 'm2',
+                  name: 'New User',
+                  email: 'new@example.com',
+                  squad: 'Fintech QA',
+                  role: 'member',
+                  completedUnitsCount: 0,
+                  xp: 0,
+                  lastActiveAt: '2026-12-21T04:00:00.000Z',
+                  round2Status: 'before_window',
+                  assessments: { round1: null, round2: null }
+                }
+              ],
+              wrongAnswerHeatmap: [],
+              teamCapabilityAvg: { radar: [], assessment5d: {} },
+              squadBreakdown: [{ squad: 'Fintech QA', memberCount: 2, avgXP: 100, avgCompletedUnits: 1.5 }],
+              currentUserRole: 'admin',
+              currentUserSquad: 'Fintech QA'
+            })
+          });
+        });
+        await page.goto(`http://localhost:${serverPort}/`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(500);
+        await page.click('[data-tab="dashboard"]');
+        await page.waitForTimeout(800);
+        const dashboardText = await page.evaluate(() => document.body.innerText);
+        const viewBtn = page.locator('button', { hasText: '查看自評' }).locator('visible=true').first();
+        const viewBtnCount = await viewBtn.count();
+        let dashboardOk = dashboardText.includes('第 1 次自評完成') && dashboardText.includes('查看自評') && dashboardText.includes('未填寫');
+        if (dashboardOk) {
+          console.log('  ✅ Manager dashboard shows assessment KPIs and member status');
+        } else {
+          console.log('  ❌ Manager dashboard missing assessment status');
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-dashboard-${viewport.name}.png`), fullPage: true });
+        if (viewBtnCount > 0) {
+          await viewBtn.click();
+          await page.waitForTimeout(300);
+          const modalText = await page.evaluate(() => document.getElementById('member-assessment-modal')?.innerText || '');
+          const modalHasScores = modalText.includes('第 1 次') && modalText.includes('第 2 次') && modalText.includes('變化');
+          if (!modalHasScores) {
+            console.log('  ❌ Assessment detail modal missing score columns');
+            dashboardOk = false;
+          } else {
+            console.log('  ✅ Assessment detail modal shows Round 1/Round 2 columns');
+          }
+          await page.screenshot({ path: join(artifactsDir, `screenshot-dashboard-modal-${viewport.name}.png`), fullPage: false });
+        }
+
+        const round1UiOk = !!(onboardingBanner && assessmentPage && lockedTabs.length >= 3 && submitBtn && !prefilledNicole && !overlapIssue);
         
         // Take screenshot
         const screenshotPath = join(artifactsDir, `screenshot-${viewport.name}.png`);
@@ -302,7 +473,7 @@ async function runVisualTests() {
           viewport: viewport.name,
           errors: errors.length,
           hasContent,
-          passed: errors.length === 0 && hasContent && loggedInIstqbOk
+          passed: errors.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk
         });
         
       } catch (e) {
