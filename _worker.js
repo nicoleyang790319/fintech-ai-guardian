@@ -949,8 +949,12 @@ export default {
       let response;
       
       try {
-        // Auth routes
-        if (path === '/api/auth/register' && method === 'POST') {
+        // Public routes (no auth required)
+        if (path === '/api/health' && method === 'GET') {
+          response = jsonResponse({ status: 'ok', timestamp: new Date().toISOString() });
+        }
+        // Auth routes (public endpoints for auth flow)
+        else if (path === '/api/auth/register' && method === 'POST') {
           response = await handleRegister(request, env);
         } else if (path === '/api/auth/login' && method === 'POST') {
           response = await handleLogin(request, env);
@@ -959,13 +963,13 @@ export default {
         } else if (path === '/api/auth/me' && method === 'GET') {
           response = await handleMe(request, env);
         }
-        // Progress routes
+        // Progress routes (requires auth - returns 401 if not authenticated)
         else if (path === '/api/progress' && method === 'GET') {
           response = await handleGetProgress(request, env);
         } else if (path === '/api/progress' && method === 'PUT') {
           response = await handlePutProgress(request, env);
         }
-        // Admin routes
+        // Admin routes (requires auth + role - returns 401/403 appropriately)
         else if (path === '/api/admin/overview' && method === 'GET') {
           response = await handleAdminOverview(request, env);
         } else if (path.match(/^\/api\/admin\/users\/[^/]+$/) && method === 'PATCH') {

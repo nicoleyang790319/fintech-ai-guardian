@@ -171,6 +171,34 @@ function assertEqual(actual, expected, message) {
 
 // ========== Test Cases ==========
 const tests = [
+  // Health endpoint (public)
+  test('GET /api/health returns ok without auth', async () => {
+    const req = createMockRequest('GET', '/api/health');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 200, 'Status code');
+    const body = await res.json();
+    assertEqual(body.status, 'ok', 'Health status');
+  }),
+  
+  // Auth gating tests
+  test('GET /api/progress without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/progress');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+  
+  test('GET /api/admin/overview without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/admin/overview');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+  
+  test('GET /api/admin/export.csv without auth returns 401', async () => {
+    const req = createMockRequest('GET', '/api/admin/export.csv');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+
   // Registration Tests
   test('Registration with invalid invite code returns 403', async () => {
     const req = createMockRequest('POST', '/api/auth/register', {
@@ -478,6 +506,27 @@ const tests = [
     });
     const newLoginRes = await worker.fetch(newLoginReq, env);
     assertEqual(newLoginRes.status, 200, 'New PIN works');
+  }),
+
+  test('istqb-app.js restores page structure before init when already logged in', async () => {
+    const source = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    const initMatch = source.match(/async function init\(\) \{[\s\S]*?\n  \}/);
+    assert(initMatch, 'init() found');
+    const initBody = initMatch[0];
+    const restoreIdx = initBody.indexOf('restoreFullPageStructure()');
+    const initAppIdx = initBody.indexOf('initializeFullApp()');
+    assert(restoreIdx !== -1, 'init() calls restoreFullPageStructure()');
+    assert(initAppIdx !== -1, 'init() calls initializeFullApp()');
+    assert(restoreIdx < initAppIdx, 'restoreFullPageStructure() runs before initializeFullApp()');
+  }),
+
+  test('app.js logout clears both v2 and v1 localStorage keys', async () => {
+    const source = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
+    const logoutMatch = source.match(/async function handleLogout\(\) \{[\s\S]*?\n  \}/);
+    assert(logoutMatch, 'handleLogout() found');
+    const logoutBody = logoutMatch[0];
+    assert(logoutBody.includes('localStorage.removeItem(GAME_DATA.STORAGE_KEY)'), 'Removes v2 storage key');
+    assert(logoutBody.includes('localStorage.removeItem(GAME_DATA.STORAGE_KEY_V1)'), 'Removes v1 storage key');
   }),
 
   test('CSV export returns valid CSV with headers', async () => {

@@ -31,6 +31,11 @@
   };
 
   let state = loadState();
+  let authState = {
+    user: null,
+    authChecked: false,
+    squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA']
+  };
 
   function loadState() {
     try {
@@ -62,13 +67,276 @@
   let quizTimer = null;
 
   // Initialize
-  function init() {
+  async function init() {
+    renderLoadingScreen();
+    await checkAuthStatus();
+    
+    if (!authState.user) {
+      renderLoginGate();
+      return;
+    }
+    
+    // User is already logged in: restore full page structure before initializing
+    restoreFullPageStructure();
+    initializeFullApp();
+  }
+  
+  function initializeFullApp() {
     renderHeader();
     renderTabs();
     renderPanel(currentTab);
     bindEvents();
     updateStats();
     checkBadges();
+  }
+  
+  function renderLoadingScreen() {
+    const container = document.querySelector('.istqb-body');
+    container.innerHTML = `
+      <div class="istqb-auth-loading">
+        <div class="istqb-auth-loading__spinner"></div>
+        <div class="istqb-auth-loading__text">載入中...</div>
+      </div>
+    `;
+  }
+  
+  async function checkAuthStatus() {
+    try {
+      const response = await fetch('/api/auth/me', { credentials: 'include' });
+      const data = await response.json();
+      
+      authState.authChecked = true;
+      
+      if (data.user) {
+        authState.user = data.user;
+        authState.squadOptions = data.squadOptions || authState.squadOptions;
+      } else {
+        authState.user = null;
+        authState.squadOptions = data.squadOptions || authState.squadOptions;
+      }
+    } catch (e) {
+      console.log('Auth check failed');
+      authState.authChecked = true;
+      authState.user = null;
+    }
+  }
+  
+  function renderLoginGate() {
+    const container = document.querySelector('.istqb-body');
+    container.innerHTML = `
+      <div class="istqb-login-gate">
+        <div class="istqb-login-gate__card">
+          <div class="istqb-login-gate__header">
+            <div class="istqb-login-gate__logo">
+              <span class="istqb-login-gate__logo-icon">🎓</span>
+              <div>
+                <div class="istqb-login-gate__logo-text">ISTQB CT-GenAI v1.1</div>
+                <div class="istqb-login-gate__logo-subtitle">中英對照遊戲化學習專區</div>
+              </div>
+            </div>
+          </div>
+          
+          <div class="istqb-login-gate__notice">
+            <span class="istqb-login-gate__notice-icon">ℹ️</span>
+            <span>所有學習功能皆需登入後使用，以便同步您的學習進度至團隊帳戶。</span>
+          </div>
+          
+          <div class="istqb-auth-tabs">
+            <button class="istqb-auth-tab active" data-tab="login" onclick="istqbApp.switchAuthTab('login')">登入</button>
+            <button class="istqb-auth-tab" data-tab="register" onclick="istqbApp.switchAuthTab('register')">首次加入</button>
+          </div>
+          
+          <div id="istqb-auth-login" class="istqb-auth-form active">
+            <div class="istqb-form-group">
+              <label>Email</label>
+              <input type="email" id="istqb-login-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="istqb-form-group">
+              <label>PIN 碼</label>
+              <input type="password" id="istqb-login-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
+            </div>
+            <div id="istqb-login-error" class="istqb-form-error"></div>
+            <button class="istqb-btn istqb-btn-primary istqb-btn-block" onclick="istqbApp.handleLogin()">登入</button>
+          </div>
+          
+          <div id="istqb-auth-register" class="istqb-auth-form">
+            <div class="istqb-form-group">
+              <label>團隊邀請碼</label>
+              <input type="text" id="istqb-register-invite" placeholder="請向團隊管理員索取邀請碼">
+            </div>
+            <div class="istqb-form-group">
+              <label>姓名</label>
+              <input type="text" id="istqb-register-name" placeholder="您的姓名" autocomplete="name">
+            </div>
+            <div class="istqb-form-group">
+              <label>Email</label>
+              <input type="email" id="istqb-register-email" placeholder="your@email.com" autocomplete="email">
+            </div>
+            <div class="istqb-form-group">
+              <label>所屬小組</label>
+              <select id="istqb-register-squad">
+                ${authState.squadOptions.map(s => `<option value="${s}">${s}</option>`).join('')}
+                <option value="__other__">其他（自訂）</option>
+              </select>
+              <input type="text" id="istqb-register-squad-custom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
+            </div>
+            <div class="istqb-form-group">
+              <label>自設 PIN 碼（4-8 位數字）</label>
+              <input type="password" id="istqb-register-pin" placeholder="請設定 4-8 位數字 PIN 碼" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+            </div>
+            <div id="istqb-register-error" class="istqb-form-error"></div>
+            <button class="istqb-btn istqb-btn-primary istqb-btn-block" onclick="istqbApp.handleRegister()">加入團隊</button>
+          </div>
+          
+          <div class="istqb-login-gate__link">
+            <a href="index.html">← 前往 FinTech AI Guardian 專區</a>
+          </div>
+        </div>
+      </div>
+    `;
+    
+    const squadSelect = document.getElementById('istqb-register-squad');
+    const squadCustom = document.getElementById('istqb-register-squad-custom');
+    if (squadSelect && squadCustom) {
+      squadSelect.addEventListener('change', () => {
+        squadCustom.style.display = squadSelect.value === '__other__' ? 'block' : 'none';
+      });
+    }
+  }
+  
+  function switchAuthTab(tab) {
+    document.querySelectorAll('.istqb-auth-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+    document.querySelectorAll('.istqb-auth-form').forEach(f => f.classList.toggle('active', f.id === `istqb-auth-${tab}`));
+  }
+  
+  async function handleLogin() {
+    const email = document.getElementById('istqb-login-email').value.trim();
+    const pin = document.getElementById('istqb-login-pin').value;
+    const errorEl = document.getElementById('istqb-login-error');
+    
+    errorEl.textContent = '';
+    
+    if (!email || !pin) {
+      errorEl.textContent = '請輸入 Email 和 PIN 碼';
+      return;
+    }
+    
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email, pin })
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        errorEl.textContent = data.error || '登入失敗';
+        return;
+      }
+      
+      authState.user = data.user;
+      authState.squadOptions = data.squadOptions || authState.squadOptions;
+      
+      restoreFullPageStructure();
+      initializeFullApp();
+      
+    } catch (e) {
+      errorEl.textContent = '網路錯誤，請稍後再試';
+    }
+  }
+  
+  async function handleRegister() {
+    const inviteCode = document.getElementById('istqb-register-invite').value.trim();
+    const name = document.getElementById('istqb-register-name').value.trim();
+    const email = document.getElementById('istqb-register-email').value.trim();
+    const squadSelect = document.getElementById('istqb-register-squad');
+    const squadCustom = document.getElementById('istqb-register-squad-custom').value.trim();
+    const squad = squadSelect.value === '__other__' ? squadCustom : squadSelect.value;
+    const pin = document.getElementById('istqb-register-pin').value;
+    const errorEl = document.getElementById('istqb-register-error');
+    
+    errorEl.textContent = '';
+    
+    if (!inviteCode) {
+      errorEl.textContent = '請輸入邀請碼';
+      return;
+    }
+    if (!name) {
+      errorEl.textContent = '請輸入姓名';
+      return;
+    }
+    if (!email) {
+      errorEl.textContent = '請輸入 Email';
+      return;
+    }
+    if (!squad) {
+      errorEl.textContent = '請選擇或輸入所屬小組';
+      return;
+    }
+    if (!pin || !/^\d{4,8}$/.test(pin)) {
+      errorEl.textContent = 'PIN 碼必須為 4-8 位數字';
+      return;
+    }
+    
+    try {
+      const response = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ inviteCode, name, email, squad, pin })
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        errorEl.textContent = data.error || '註冊失敗';
+        return;
+      }
+      
+      authState.user = data.user;
+      authState.squadOptions = data.squadOptions || authState.squadOptions;
+      
+      restoreFullPageStructure();
+      initializeFullApp();
+      
+    } catch (e) {
+      errorEl.textContent = '網路錯誤，請稍後再試';
+    }
+  }
+  
+  async function handleLogout() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch (e) {}
+    
+    authState.user = null;
+    
+    state = { ...DEFAULT_STATE };
+    try {
+      localStorage.removeItem(STATE_KEY);
+    } catch (e) {}
+    
+    renderLoginGate();
+  }
+  
+  function restoreFullPageStructure() {
+    const container = document.querySelector('.istqb-body');
+    container.innerHTML = `
+      <header class="istqb-header" id="istqb-header"></header>
+      <main class="istqb-container">
+        <nav class="istqb-tabs" id="istqb-tabs"></nav>
+        <section class="istqb-panel active" id="istqb-panel"></section>
+      </main>
+      <footer class="istqb-footer">
+        <div class="istqb-container">
+          <p>ISTQB CT-GenAI v1.1 中英對照遊戲化學習專區</p>
+          <p style="margin-top:0.25rem;">依據官方英文版 CT-GenAI Syllabus v1.1（2026-04-27）製作</p>
+          <p style="margin-top:0.5rem;"><a href="index.html" style="color:var(--istqb-primary-light);text-decoration:none;">← 回到 FinTech AI Guardian 專區</a></p>
+        </div>
+      </footer>
+    `;
   }
 
   // Header
@@ -96,10 +364,52 @@
               <button class="istqb-lang-btn ${state.langMode === 'en' ? 'active' : ''}" data-lang="en">純英文</button>
             </div>
             <a href="index.html" class="istqb-switcher">← 回 FinTech 專區</a>
+            <button class="istqb-auth-btn" onclick="istqbApp.showUserMenu()" title="${authState.user ? authState.user.name : ''}">
+              ${authState.user ? `<span class="istqb-auth-btn__avatar">${authState.user.name.charAt(0)}</span>` : '登入'}
+            </button>
           </div>
         </div>
       </div>
     `;
+  }
+  
+  function showUserMenu() {
+    if (!authState.user) {
+      renderLoginGate();
+      return;
+    }
+    
+    const existing = document.getElementById('istqb-user-menu');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    
+    const menu = document.createElement('div');
+    menu.className = 'istqb-user-menu';
+    menu.id = 'istqb-user-menu';
+    menu.innerHTML = `
+      <div class="istqb-user-menu__info">
+        <div class="istqb-user-menu__name">${authState.user.name}</div>
+        <div class="istqb-user-menu__email">${authState.user.email}</div>
+        <div class="istqb-user-menu__squad">${authState.user.squad}</div>
+      </div>
+      <button class="istqb-user-menu__logout" onclick="istqbApp.handleLogout()">登出</button>
+    `;
+    document.body.appendChild(menu);
+    
+    setTimeout(() => {
+      document.addEventListener('click', closeUserMenuOnClickOutside);
+    }, 100);
+  }
+  
+  function closeUserMenuOnClickOutside(e) {
+    const menu = document.getElementById('istqb-user-menu');
+    const authBtn = document.querySelector('.istqb-auth-btn');
+    if (menu && !menu.contains(e.target) && !authBtn.contains(e.target)) {
+      menu.remove();
+      document.removeEventListener('click', closeUserMenuOnClickOutside);
+    }
   }
 
   function updateStats() {
@@ -1069,6 +1379,15 @@
       setTimeout(() => toast.remove(), 300);
     }, 2500);
   }
+
+  // Public API
+  window.istqbApp = {
+    switchAuthTab,
+    handleLogin,
+    handleRegister,
+    handleLogout,
+    showUserMenu
+  };
 
   // Start
   if (document.readyState === 'loading') {
