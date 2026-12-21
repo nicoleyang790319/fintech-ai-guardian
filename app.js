@@ -772,9 +772,10 @@
     state.currentUnit = null;
     state.currentQuiz = null;
     
-    // 清除 localStorage 中的快取
+    // 清除 localStorage 中的快取（包含舊版資料）
     try {
       localStorage.removeItem(GAME_DATA.STORAGE_KEY);
+      localStorage.removeItem(GAME_DATA.STORAGE_KEY_V1);
     } catch (e) {}
     
     // 關閉任何打開的彈窗

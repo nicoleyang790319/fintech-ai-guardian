@@ -249,6 +249,49 @@ async function runVisualTests() {
         } else {
           console.log('  ⚠️ ISTQB: No login gate found (may need backend for full test)');
         }
+
+        // Test already-logged-in /istqb load path (mock /api/auth/me)
+        console.log(`\n  Testing already-logged-in ISTQB load...`);
+        await page.route('**/api/auth/me', async (route) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              user: {
+                id: 'test-user',
+                email: 'member@example.com',
+                name: 'Member User',
+                squad: 'Fintech QA',
+                role: 'member'
+              },
+              squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA']
+            })
+          });
+        });
+
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(800);
+
+        const stuckLoading = await page.$('.istqb-auth-loading');
+        const istqbHeader = await page.$('#istqb-header');
+        const istqbTabsLoggedIn = await page.$('#istqb-tabs .istqb-tab');
+        const bodyText = await page.evaluate(() => document.body.innerText);
+
+        if (stuckLoading || (bodyText.includes('載入中') && !istqbHeader)) {
+          console.log('  ❌ ISTQB stuck on loading screen for already-logged-in user');
+        } else {
+          console.log('  ✅ ISTQB did not stay on loading screen');
+        }
+
+        if (istqbHeader && istqbTabsLoggedIn) {
+          console.log('  ✅ Already-logged-in /istqb restored header and tabs');
+        } else {
+          console.log('  ❌ Already-logged-in /istqb missing header or tabs');
+        }
+
+        await page.unroute('**/api/auth/me');
+
+        const loggedInIstqbOk = !stuckLoading && !!istqbHeader && !!istqbTabsLoggedIn;
         
         // Take screenshot
         const screenshotPath = join(artifactsDir, `screenshot-${viewport.name}.png`);
@@ -259,7 +302,7 @@ async function runVisualTests() {
           viewport: viewport.name,
           errors: errors.length,
           hasContent,
-          passed: errors.length === 0 && hasContent
+          passed: errors.length === 0 && hasContent && loggedInIstqbOk
         });
         
       } catch (e) {

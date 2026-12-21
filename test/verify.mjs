@@ -508,6 +508,27 @@ const tests = [
     assertEqual(newLoginRes.status, 200, 'New PIN works');
   }),
 
+  test('istqb-app.js restores page structure before init when already logged in', async () => {
+    const source = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    const initMatch = source.match(/async function init\(\) \{[\s\S]*?\n  \}/);
+    assert(initMatch, 'init() found');
+    const initBody = initMatch[0];
+    const restoreIdx = initBody.indexOf('restoreFullPageStructure()');
+    const initAppIdx = initBody.indexOf('initializeFullApp()');
+    assert(restoreIdx !== -1, 'init() calls restoreFullPageStructure()');
+    assert(initAppIdx !== -1, 'init() calls initializeFullApp()');
+    assert(restoreIdx < initAppIdx, 'restoreFullPageStructure() runs before initializeFullApp()');
+  }),
+
+  test('app.js logout clears both v2 and v1 localStorage keys', async () => {
+    const source = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
+    const logoutMatch = source.match(/async function handleLogout\(\) \{[\s\S]*?\n  \}/);
+    assert(logoutMatch, 'handleLogout() found');
+    const logoutBody = logoutMatch[0];
+    assert(logoutBody.includes('localStorage.removeItem(GAME_DATA.STORAGE_KEY)'), 'Removes v2 storage key');
+    assert(logoutBody.includes('localStorage.removeItem(GAME_DATA.STORAGE_KEY_V1)'), 'Removes v1 storage key');
+  }),
+
   test('CSV export returns valid CSV with headers', async () => {
     const loginReq = createMockRequest('POST', '/api/auth/login', {
       email: 'admin@example.com',

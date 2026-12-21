@@ -76,6 +76,8 @@
       return;
     }
     
+    // User is already logged in: restore full page structure before initializing
+    restoreFullPageStructure();
     initializeFullApp();
   }
   
