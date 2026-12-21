@@ -34,6 +34,7 @@
   let authState = {
     user: null,
     authChecked: false,
+    requiresRound1: false,
     squadOptions: ['Fintech QA', 'Core QA', 'Growth QA', 'Platform QA']
   };
 
@@ -75,10 +76,42 @@
       renderLoginGate();
       return;
     }
+
+    if (authState.requiresRound1) {
+      renderRound1Gate();
+      return;
+    }
     
     // User is already logged in: restore full page structure before initializing
     restoreFullPageStructure();
     initializeFullApp();
+  }
+
+  function renderRound1Gate() {
+    const container = document.querySelector('.istqb-body');
+    container.innerHTML = `
+      <div class="istqb-login-gate">
+        <div class="istqb-login-gate__card">
+          <div class="istqb-login-gate__header">
+            <div class="istqb-login-gate__logo">
+              <span class="istqb-login-gate__logo-icon">📝</span>
+              <div>
+                <div class="istqb-login-gate__logo-text">請先完成第 1 次能力自評</div>
+                <div class="istqb-login-gate__logo-subtitle">ISTQB 專區尚未解鎖</div>
+              </div>
+            </div>
+          </div>
+          <div class="istqb-login-gate__notice">
+            <span class="istqb-login-gate__notice-icon">ℹ️</span>
+            <span>首次加入請先完成第 1 次能力自評表，送出後即鎖定存檔並解鎖所有學習與闖關功能，包含 ISTQB 專區。</span>
+          </div>
+          <div class="istqb-round1-gate__body">
+            <p>您目前尚未送出第 1 次自評，因此無法進入 ISTQB 學習內容。</p>
+            <a class="istqb-btn istqb-btn-primary istqb-btn-block" href="index.html">前往完成第 1 次自評</a>
+          </div>
+        </div>
+      </div>
+    `;
   }
   
   function initializeFullApp() {
@@ -109,9 +142,11 @@
       
       if (data.user) {
         authState.user = data.user;
+        authState.requiresRound1 = !!(data.requiresRound1 || data.assessments?.requiresRound1);
         authState.squadOptions = data.squadOptions || authState.squadOptions;
       } else {
         authState.user = null;
+        authState.requiresRound1 = false;
         authState.squadOptions = data.squadOptions || authState.squadOptions;
       }
     } catch (e) {
@@ -237,7 +272,13 @@
       }
       
       authState.user = data.user;
+      authState.requiresRound1 = !!(data.requiresRound1 || data.assessments?.requiresRound1);
       authState.squadOptions = data.squadOptions || authState.squadOptions;
+
+      if (authState.requiresRound1) {
+        renderRound1Gate();
+        return;
+      }
       
       restoreFullPageStructure();
       initializeFullApp();
@@ -296,7 +337,13 @@
       }
       
       authState.user = data.user;
+      authState.requiresRound1 = !!(data.requiresRound1 || data.assessments?.requiresRound1);
       authState.squadOptions = data.squadOptions || authState.squadOptions;
+
+      if (authState.requiresRound1) {
+        renderRound1Gate();
+        return;
+      }
       
       restoreFullPageStructure();
       initializeFullApp();
@@ -312,6 +359,7 @@
     } catch (e) {}
     
     authState.user = null;
+    authState.requiresRound1 = false;
     
     state = { ...DEFAULT_STATE };
     try {

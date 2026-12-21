@@ -102,8 +102,8 @@ async function importWorker() {
   writeFileSync(tempFile, workerCode);
   
   try {
-    const module = await import(tempFile);
-    return module.default;
+    const module = await import(tempFile + '?t=' + Date.now());
+    return module;
   } finally {
     try { unlinkSync(tempFile); } catch {}
   }
@@ -136,9 +136,30 @@ function extractCookie(response) {
 
 // ========== Test Suite ==========
 let worker;
+let workerModule;
 let db;
 let env;
 let testResults = [];
+
+const SAMPLE_RADAR = [2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1];
+const SAMPLE_RADAR_R2 = [3, 4, 4, 2, 3, 4, 4, 2, 3, 4, 4, 2];
+const SAMPLE_5D = { tech: 3, problem: 4, integration: 2, data: 5, collab: 3 };
+const SAMPLE_5D_R2 = { tech: 4, problem: 5, integration: 3, data: 5, collab: 4 };
+
+async function loginAs(email, pin) {
+  const loginReq = createMockRequest('POST', '/api/auth/login', { email, pin });
+  const loginRes = await worker.fetch(loginReq, env);
+  return extractCookie(loginRes);
+}
+
+async function registerUser({ name, email, pin, squad = 'Fintech QA', inviteCode = TEST_INVITE_CODE }) {
+  const req = createMockRequest('POST', '/api/auth/register', {
+    inviteCode, name, email, squad, pin
+  });
+  const res = await worker.fetch(req, env);
+  const body = await res.json();
+  return { res, body, cookie: extractCookie(res) };
+}
 
 function test(name, fn) {
   return { name, fn };
@@ -555,6 +576,246 @@ const tests = [
     const text = new TextDecoder('utf-8').decode(bytes);
     assert(text.includes('姓名'), 'Has Chinese header');
   }),
+
+  // ========== Self-assessment tests ==========
+  test('New user GET /api/auth/me requires Round 1', async () => {
+    env.NOW = '2026-12-21T00:00:00.000Z';
+    const { cookie, body } = await registerUser({
+      name: 'Assess New',
+      email: 'assess-new@example.com',
+      pin: '2468'
+    });
+    assertEqual(body.requiresRound1, true, 'Register requiresRound1');
+    assertEqual(body.assessments.requiresRound1, true, 'Register assessments.requiresRound1');
+    assertEqual(body.assessments.round1, null, 'No round1 yet');
+    assertEqual(body.assessments.round2Window.start, '2027-06-01', 'Window start');
+    assertEqual(body.assessments.round2Window.end, '2027-07-31', 'Window end');
+    assertEqual(body.assessments.round2Window.timezone, 'Asia/Taipei', 'Window timezone');
+
+    const meReq = createMockRequest('GET', '/api/auth/me', null, cookie);
+    const meRes = await worker.fetch(meReq, env);
+    const me = await meRes.json();
+    assertEqual(me.requiresRound1, true, ' /me requiresRound1');
+    assertEqual(me.assessments.round2Status, 'before_window', 'Default clock is before Round 2 window');
+    env.NOW = undefined;
+  }),
+
+  test('POST /api/assessments without auth returns 401', async () => {
+    const req = createMockRequest('POST', '/api/assessments', {
+      round: 1,
+      radarScores: SAMPLE_RADAR,
+      assessment5d: SAMPLE_5D
+    });
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 401, 'Status code');
+  }),
+
+  test('Submitting Round 1 succeeds and locks with 409 on retry', async () => {
+    const cookie = await loginAs('assess-new@example.com', '2468');
+
+    const invalidReq = createMockRequest('POST', '/api/assessments', {
+      round: 1,
+      radarScores: [1, 2, 3],
+      assessment5d: SAMPLE_5D
+    }, cookie);
+    const invalidRes = await worker.fetch(invalidReq, env);
+    assertEqual(invalidRes.status, 400, 'Invalid radar rejected');
+
+    const submitReq = createMockRequest('POST', '/api/assessments', {
+      round: 1,
+      radarScores: SAMPLE_RADAR,
+      assessment5d: SAMPLE_5D
+    }, cookie);
+    const submitRes = await worker.fetch(submitReq, env);
+    assertEqual(submitRes.status, 201, 'Round 1 submit status');
+    const submitBody = await submitRes.json();
+    assertEqual(submitBody.assessments.requiresRound1, false, 'Round 1 unlocks app');
+    assertEqual(submitBody.assessments.round1.radarScores.length, 12, 'Round 1 radar saved');
+
+    const retryReq = createMockRequest('POST', '/api/assessments', {
+      round: 1,
+      radarScores: SAMPLE_RADAR_R2,
+      assessment5d: SAMPLE_5D_R2
+    }, cookie);
+    const retryRes = await worker.fetch(retryReq, env);
+    assertEqual(retryRes.status, 409, 'Round 1 retry conflict');
+
+    const meReq = createMockRequest('GET', '/api/assessments/me', null, cookie);
+    const meRes = await worker.fetch(meReq, env);
+    const me = await meRes.json();
+    assertEqual(me.round1.radarScores[0], 2, 'Locked Round 1 score unchanged');
+  }),
+
+  test('PUT /api/progress cannot modify saved self-assessment scores', async () => {
+    const cookie = await loginAs('assess-new@example.com', '2468');
+
+    const progressReq = createMockRequest('PUT', '/api/progress', {
+      xp: 120,
+      level: 1,
+      completedUnits: ['U1-1'],
+      radarScores: [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
+      assessment5d: { tech: 1, problem: 1, integration: 1, data: 1, collab: 1 }
+    }, cookie);
+    const progressRes = await worker.fetch(progressReq, env);
+    assertEqual(progressRes.status, 200, 'Progress save status');
+
+    const getReq = createMockRequest('GET', '/api/progress', null, cookie);
+    const getRes = await worker.fetch(getReq, env);
+    const progress = await getRes.json();
+    assertEqual(progress.xp, 120, 'XP still updates');
+    assertEqual(progress.radarScores[0], SAMPLE_RADAR[0], 'Radar score preserved');
+    assertEqual(progress.assessment5d.tech, SAMPLE_5D.tech, '5d score preserved');
+  }),
+
+  test('Submitting Round 2 before 2027-06-01 00:00:00+08:00 returns 403', async () => {
+    env.NOW = '2027-05-31T15:59:59.999Z';
+    const cookie = await loginAs('assess-new@example.com', '2468');
+    const req = createMockRequest('POST', '/api/assessments', {
+      round: 2,
+      radarScores: SAMPLE_RADAR_R2,
+      assessment5d: SAMPLE_5D_R2
+    }, cookie);
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 403, 'Before window forbidden');
+    const body = await res.json();
+    assert(body.error.includes('2027/06/01'), 'Has window start in message');
+    env.NOW = undefined;
+  }),
+
+  test('Submitting Round 2 within 2027-06-01 ~ 2027-07-31 succeeds once and returns 409 on retry', async () => {
+    env.NOW = '2027-05-31T16:00:00.000Z';
+    const cookie = await loginAs('assess-new@example.com', '2468');
+
+    const meReq = createMockRequest('GET', '/api/auth/me', null, cookie);
+    const meRes = await worker.fetch(meReq, env);
+    const me = await meRes.json();
+    assertEqual(me.assessments.round2Status, 'open', 'Window open at start instant');
+
+    const submitReq = createMockRequest('POST', '/api/assessments', {
+      round: 2,
+      radarScores: SAMPLE_RADAR_R2,
+      assessment5d: SAMPLE_5D_R2
+    }, cookie);
+    const submitRes = await worker.fetch(submitReq, env);
+    assertEqual(submitRes.status, 201, 'Round 2 submit status');
+
+    const retryReq = createMockRequest('POST', '/api/assessments', {
+      round: 2,
+      radarScores: SAMPLE_RADAR,
+      assessment5d: SAMPLE_5D
+    }, cookie);
+    const retryRes = await worker.fetch(retryReq, env);
+    assertEqual(retryRes.status, 409, 'Round 2 retry conflict');
+
+    env.NOW = '2027-07-31T15:59:59.999Z';
+    const meEndReq = createMockRequest('GET', '/api/auth/me', null, cookie);
+    const meEndRes = await worker.fetch(meEndReq, env);
+    const meEnd = await meEndRes.json();
+    assertEqual(meEnd.assessments.round2Status, 'completed', 'Completed after Round 2 submit');
+    env.NOW = undefined;
+  }),
+
+  test('Submitting Round 2 after 2027-07-31 23:59:59+08:00 returns 403', async () => {
+    const { cookie } = await registerUser({
+      name: 'Assess Late',
+      email: 'assess-late@example.com',
+      pin: '1357'
+    });
+
+    env.NOW = '2026-12-21T00:00:00.000Z';
+    const r1 = createMockRequest('POST', '/api/assessments', {
+      round: 1,
+      radarScores: SAMPLE_RADAR,
+      assessment5d: SAMPLE_5D
+    }, cookie);
+    const r1Res = await worker.fetch(r1, env);
+    assertEqual(r1Res.status, 201, 'Late user Round 1');
+
+    env.NOW = '2027-07-31T16:00:00.000Z';
+    const r2 = createMockRequest('POST', '/api/assessments', {
+      round: 2,
+      radarScores: SAMPLE_RADAR_R2,
+      assessment5d: SAMPLE_5D_R2
+    }, cookie);
+    const r2Res = await worker.fetch(r2, env);
+    assertEqual(r2Res.status, 403, 'After window forbidden');
+    const body = await r2Res.json();
+    assert(body.error.includes('截止') || body.error.includes('2027/07/31'), 'Closed window message');
+
+    const meReq = createMockRequest('GET', '/api/auth/me', null, cookie);
+    const meRes = await worker.fetch(meReq, env);
+    const me = await meRes.json();
+    assertEqual(me.assessments.round2Status, 'after_window', 'After window status');
+    env.NOW = undefined;
+  }),
+
+  test('Round 2 without Round 1 returns 400', async () => {
+    const { cookie } = await registerUser({
+      name: 'Assess Skip',
+      email: 'assess-skip@example.com',
+      pin: '1122'
+    });
+    env.NOW = '2027-06-15T00:00:00.000Z';
+    const req = createMockRequest('POST', '/api/assessments', {
+      round: 2,
+      radarScores: SAMPLE_RADAR_R2,
+      assessment5d: SAMPLE_5D_R2
+    }, cookie);
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 400, 'Round 2 requires Round 1');
+    env.NOW = undefined;
+  }),
+
+  test('Manager overview and CSV include Round 1 & Round 2 assessment status and scores', async () => {
+    const adminCookie = await loginAs('admin@example.com', '5678');
+
+    const overviewReq = createMockRequest('GET', '/api/admin/overview', null, adminCookie);
+    const overviewRes = await worker.fetch(overviewReq, env);
+    assertEqual(overviewRes.status, 200, 'Overview status');
+    const overview = await overviewRes.json();
+    assert(overview.kpis.round1Completed >= 1, 'KPI has Round 1 completions');
+    assert(typeof overview.kpis.round1CompletionRate === 'number', 'KPI Round 1 rate');
+    assert(overview.kpis.round2Completed >= 1, 'KPI has Round 2 completions');
+
+    const assessed = overview.members.find(m => m.email === 'assess-new@example.com');
+    assert(assessed, 'Assessed member present');
+    assert(assessed.assessments.round1, 'Member Round 1 present');
+    assert(assessed.assessments.round2, 'Member Round 2 present');
+    assertEqual(assessed.assessments.round1.radarScores.length, 12, 'Member Round 1 radar');
+    assertEqual(assessed.assessments.round1.assessment5d.tech, SAMPLE_5D.tech, 'Member Round 1 5d');
+    assert(typeof assessed.assessments.round1.radarAvg === 'number', 'Round 1 radar avg');
+    assert(typeof assessed.assessments.round2.dim5Avg === 'number', 'Round 2 5d avg');
+
+    const pending = overview.members.find(m => m.email === 'assess-skip@example.com');
+    assert(pending, 'Pending member present');
+    assertEqual(pending.assessments.round1, null, 'Pending Round 1 empty');
+
+    const csvReq = createMockRequest('GET', '/api/admin/export.csv', null, adminCookie);
+    const csvRes = await worker.fetch(csvReq, env);
+    const csv = await csvRes.text();
+    assert(csv.includes('第1次自評狀態'), 'CSV has Round 1 status header');
+    assert(csv.includes('第2次自評狀態'), 'CSV has Round 2 status header');
+    assert(csv.includes('assess-new@example.com'), 'CSV has assessed member');
+    assert(csv.includes('已完成'), 'CSV has completed status');
+  }),
+
+  test('Round 2 window helpers honor Asia/Taipei boundaries', async () => {
+    assertEqual(workerModule.computeRound2Status(Date.parse('2027-05-31T15:59:59.999Z'), false), 'before_window', 'Before start');
+    assertEqual(workerModule.computeRound2Status(Date.parse('2027-05-31T16:00:00.000Z'), false), 'open', 'At start');
+    assertEqual(workerModule.computeRound2Status(Date.parse('2027-07-31T15:59:59.999Z'), false), 'open', 'At end');
+    assertEqual(workerModule.computeRound2Status(Date.parse('2027-07-31T16:00:00.000Z'), false), 'after_window', 'After end');
+    assertEqual(workerModule.isRound2WindowOpen(Date.parse('2027-06-01T00:00:00+08:00')), true, 'Taipei start open');
+  }),
+
+  test('app.js requires explicit assessment submit and does not prefill Nicole scores', async () => {
+    const source = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
+    assert(source.includes('送出第 ${round} 次自評（送出後不可修改）') || source.includes('送出後不可修改'), 'Has immutable submit button');
+    assert(source.includes('confirmSubmitAssessment'), 'Has confirmation flow');
+    assert(!source.includes('預載 Nicole'), 'Does not prefill Nicole scores');
+    const setAbility = source.match(/function setAbilityScore\([\s\S]*?\n  \}/);
+    assert(setAbility, 'setAbilityScore found');
+    assert(!setAbility[0].includes('saveData()'), 'Ability changes are not auto-saved');
+  }),
 ];
 
 // ========== Main ==========
@@ -574,7 +835,8 @@ async function main() {
   };
   
   try {
-    worker = await importWorker();
+    workerModule = await importWorker();
+    worker = workerModule.default;
     console.log('✅ Worker module loaded');
   } catch (e) {
     console.error('❌ Failed to load worker:', e.message);

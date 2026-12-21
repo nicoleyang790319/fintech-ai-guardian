@@ -1499,6 +1499,24 @@ body.istqb-body {
   text-decoration: underline;
 }
 
+.istqb-round1-gate__body {
+  padding: var(--istqb-spacing-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--istqb-spacing-md);
+}
+
+.istqb-round1-gate__body p {
+  color: var(--istqb-text-secondary, #cbd5e1);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.istqb-round1-gate__body a.istqb-btn {
+  text-align: center;
+  text-decoration: none;
+}
+
 /* Auth Tabs */
 .istqb-auth-tabs {
   display: flex;

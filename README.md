@@ -114,6 +114,25 @@ app_settings (key, value, updated_at)
 
 -- 登入頻率限制
 auth_rate_limits (key, attempts, reset_at)
+
+-- 不可變的兩輪能力自評
+self_assessments (id, user_id, round, radar_scores_json, assessment_5d_json, submitted_at)
+```
+
+既有 D1 資料庫請執行：
+
+```sql
+CREATE TABLE IF NOT EXISTS self_assessments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL CHECK (round IN (1, 2)),
+  radar_scores_json TEXT NOT NULL,
+  assessment_5d_json TEXT NOT NULL,
+  submitted_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, round)
+);
+CREATE INDEX IF NOT EXISTS idx_self_assessments_user ON self_assessments(user_id);
+CREATE INDEX IF NOT EXISTS idx_self_assessments_round ON self_assessments(round);
 ```
 
 ## API 端點
@@ -125,14 +144,23 @@ auth_rate_limits (key, attempts, reset_at)
 | POST | `/api/auth/register` | 註冊新帳號 |
 | POST | `/api/auth/login` | 登入 |
 | POST | `/api/auth/logout` | 登出 |
-| GET | `/api/auth/me` | 取得當前使用者資訊 |
+| GET | `/api/auth/me` | 取得當前使用者資訊（含自評狀態） |
 
 ### 進度同步 API
 
 | 方法 | 路徑 | 說明 |
 |------|------|------|
 | GET | `/api/progress` | 取得個人進度 |
-| PUT | `/api/progress` | 儲存/同步進度 |
+| PUT | `/api/progress` | 儲存/同步進度（不可覆寫自評分數） |
+
+### 能力自評 API（需登入）
+
+| 方法 | 路徑 | 說明 |
+|------|------|------|
+| GET | `/api/assessments/me` | 取得個人兩輪自評狀態 |
+| POST | `/api/assessments` | 送出第 1 次或第 2 次自評（送出後不可修改） |
+
+第 2 次自評僅開放於 **2027/06/01 00:00:00 ～ 2027/07/31 23:59:59（Asia/Taipei）**。
 
 ### 管理員 API（需 Lead 或 Admin 權限）
 
@@ -207,6 +235,12 @@ wrangler pages dev . --d1 DB=fintech-ai-guardian
 > 表 4 註 2：本圖內容非屬數位發展部依法核發、委託、認證或認可證照，僅供資訊參考。
 
 ## 版本歷史
+
+- **v3.2.0**（2026-12）：強制首次自評與主管自評追蹤
+  - 首次加入必須完成第 1 次自評後才能使用學習功能
+  - 自評最多兩輪、送出後不可修改
+  - 第 2 次自評僅開放 2027/06/01 ～ 2027/07/31（台北時間）
+  - 主管儀表板可查看成員自評狀態與分數對照
 
 - **v3.0.0**（2026-12）：團隊學習版
   - 團隊帳號系統（Email + PIN）
