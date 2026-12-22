@@ -7,9 +7,22 @@
   'use strict';
 
   const DATA = window.ISTQB_DATA;
+  const QUIZ = window.ISTQB_QUIZ;
   if (!DATA) {
     console.error('ISTQB_DATA not found');
     return;
+  }
+  if (!QUIZ) {
+    console.error('ISTQB_QUIZ not found');
+    return;
+  }
+
+  function getAllQuestions() {
+    return QUIZ.getAllQuestions();
+  }
+
+  function findQuestion(id) {
+    return QUIZ.getQuestionById(id);
   }
 
   // State Management
@@ -66,6 +79,13 @@
   let filteredFlashcards = [];
   let quizState = null;
   let quizTimer = null;
+  let quizSetup = {
+    chapter: 'all',
+    kLevel: 'all',
+    mode: 'random10',
+    scope: 'bank',
+    timerOn: false
+  };
   let openSprintDay = null;
   let readingReturnToDay = null;
   let lastFocusedBeforeModal = null;
@@ -1106,74 +1126,87 @@
 
   function renderQuizSetup(panel) {
     const wrongCount = state.wrongBook.length;
-    
+    const chapterCounts = QUIZ.countByChapter({ kLevel: quizSetup.kLevel, ids: quizSetup.scope === 'wrong' ? state.wrongBook : null });
+    const kCounts = QUIZ.countByKLevel({ chapter: quizSetup.chapter, ids: quizSetup.scope === 'wrong' ? state.wrongBook : null });
+    const matchingCount = QUIZ.filterQuestions({
+      chapter: quizSetup.chapter,
+      kLevel: quizSetup.kLevel,
+      ids: quizSetup.scope === 'wrong' ? state.wrongBook : null
+    }).length;
+    quizSetup.timerOn = !!state.examTimerOn;
+
     const html = `
       <div class="istqb-quiz-setup">
-        <div class="istqb-quiz-setup-title">📝 題庫練習設定</div>
-        <div class="istqb-quiz-options">
-          <div class="istqb-quiz-option">
-            <label>題目範圍：</label>
-            <select id="quiz-scope">
-              <option value="all">全部 28 題</option>
-              ${DATA.CHAPTERS.map(c => {
-                const count = DATA.QUESTIONS.filter(q => q.chapter === c.id).length;
-                return `<option value="ch${c.id}">第 ${c.id} 章 (${count} 題)</option>`;
-              }).join('')}
-              ${wrongCount > 0 ? `<option value="wrong">錯題本 (${wrongCount} 題)</option>` : ''}
-            </select>
-          </div>
-          <div class="istqb-quiz-option">
-            <label>題數：</label>
-            <select id="quiz-count">
-              <option value="5">5 題</option>
-              <option value="10">10 題</option>
-              <option value="20">20 題</option>
-              <option value="all">全部</option>
-            </select>
-          </div>
-          <div class="istqb-quiz-option">
-            <input type="checkbox" id="quiz-timer" ${state.examTimerOn ? 'checked' : ''}>
-            <label for="quiz-timer">啟用考試計時（1 分鐘/題）</label>
-          </div>
-          <div class="istqb-quiz-option">
-            <input type="checkbox" id="quiz-shuffle" checked>
-            <label for="quiz-shuffle">隨機打亂題目順序</label>
+        <div class="istqb-quiz-setup-title">📝 ${escapeHtml(uiText('題庫練習設定', 'Question bank setup'))}</div>
+        <p class="istqb-quiz-setup-summary">${escapeHtml(uiText(`目前可練習 ${getAllQuestions().length} 題（原題庫 28 題＋Wayground 254 題）`, `${getAllQuestions().length} questions available (28 original + 254 Wayground)`))}</p>
+        <div class="istqb-quiz-filter-block">
+          <div class="istqb-quiz-filter-label" id="quiz-chapter-label">${escapeHtml(uiText('章節', 'Chapter'))}</div>
+          <div class="istqb-quiz-filter-row" role="group" aria-labelledby="quiz-chapter-label">
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.chapter === 'all' ? 'active' : ''}" data-quiz-chapter="all">${escapeHtml(uiText('全部', 'All'))} (${chapterCounts.all})</button>
+            ${DATA.CHAPTERS.map(c => `
+              <button type="button" class="istqb-quiz-filter-btn ${String(quizSetup.chapter) === String(c.id) ? 'active' : ''}" data-quiz-chapter="${c.id}">CH${c.id} (${chapterCounts[c.id] || 0})</button>
+            `).join('')}
           </div>
         </div>
-        <button class="istqb-btn istqb-btn-primary istqb-quiz-start-btn" id="start-quiz">開始練習</button>
+        <div class="istqb-quiz-filter-block">
+          <div class="istqb-quiz-filter-label" id="quiz-klevel-label">${escapeHtml(uiText('K 級別', 'K-level'))}</div>
+          <div class="istqb-quiz-filter-row" role="group" aria-labelledby="quiz-klevel-label">
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.kLevel === 'all' ? 'active' : ''}" data-quiz-klevel="all">${escapeHtml(uiText('全部', 'All'))} (${kCounts.all})</button>
+            ${['K1', 'K2', 'K3'].map(level => `
+              <button type="button" class="istqb-quiz-filter-btn ${quizSetup.kLevel === level ? 'active' : ''}" data-quiz-klevel="${level}">${level} (${kCounts[level] || 0})</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="istqb-quiz-filter-block">
+          <div class="istqb-quiz-filter-label" id="quiz-mode-label">${escapeHtml(uiText('練習模式', 'Practice mode'))}</div>
+          <div class="istqb-quiz-filter-row" role="group" aria-labelledby="quiz-mode-label">
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.mode === 'random10' ? 'active' : ''}" data-quiz-mode="random10">${escapeHtml(uiText('隨機 10 題', 'Random 10'))}</button>
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.mode === 'random20' ? 'active' : ''}" data-quiz-mode="random20">${escapeHtml(uiText('隨機 20 題', 'Random 20'))}</button>
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.mode === 'random40' ? 'active' : ''}" data-quiz-mode="random40">${escapeHtml(uiText('隨機 40 題', 'Random 40'))}</button>
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.mode === 'shuffle' ? 'active' : ''}" data-quiz-mode="shuffle">${escapeHtml(uiText('打亂全部', 'Shuffled session'))}</button>
+            <button type="button" class="istqb-quiz-filter-btn ${quizSetup.mode === 'sequential' ? 'active' : ''}" data-quiz-mode="sequential">${escapeHtml(uiText('依序全部', 'Sequential / all'))}</button>
+          </div>
+        </div>
+        ${wrongCount > 0 ? `
+          <div class="istqb-quiz-filter-block">
+            <div class="istqb-quiz-filter-label" id="quiz-scope-label">${escapeHtml(uiText('題庫來源', 'Question source'))}</div>
+            <div class="istqb-quiz-filter-row" role="group" aria-labelledby="quiz-scope-label">
+              <button type="button" class="istqb-quiz-filter-btn ${quizSetup.scope === 'bank' ? 'active' : ''}" data-quiz-scope="bank">${escapeHtml(uiText('完整題庫', 'Full bank'))}</button>
+              <button type="button" class="istqb-quiz-filter-btn ${quizSetup.scope === 'wrong' ? 'active' : ''}" data-quiz-scope="wrong">${escapeHtml(uiText('錯題本', 'Wrong book'))} (${wrongCount})</button>
+            </div>
+          </div>
+        ` : ''}
+        <div class="istqb-quiz-options">
+          <div class="istqb-quiz-option">
+            <input type="checkbox" id="quiz-timer" ${quizSetup.timerOn ? 'checked' : ''}>
+            <label for="quiz-timer">${escapeHtml(uiText('啟用考試計時（1 分鐘/題）', 'Enable exam timer (1 minute per question)'))}</label>
+          </div>
+        </div>
+        <p class="istqb-quiz-match-count">${escapeHtml(uiText(`符合目前篩選：${matchingCount} 題`, `${matchingCount} questions match the current filters`))}</p>
+        <button class="istqb-btn istqb-btn-primary istqb-quiz-start-btn" id="start-quiz">${escapeHtml(uiText('開始練習', 'Start practice'))}</button>
       </div>
     `;
     panel.innerHTML = html;
   }
 
   function startQuiz() {
-    const scope = document.getElementById('quiz-scope').value;
-    const countVal = document.getElementById('quiz-count').value;
-    const timerOn = document.getElementById('quiz-timer').checked;
-    const shuffle = document.getElementById('quiz-shuffle').checked;
-
+    const timerEl = document.getElementById('quiz-timer');
+    const timerOn = timerEl ? timerEl.checked : !!quizSetup.timerOn;
+    quizSetup.timerOn = timerOn;
     state.examTimerOn = timerOn;
     saveState();
 
-    let questions = [];
-    if (scope === 'all') {
-      questions = [...DATA.QUESTIONS];
-    } else if (scope === 'wrong') {
-      questions = DATA.QUESTIONS.filter(q => state.wrongBook.includes(q.id));
-    } else if (scope.startsWith('ch')) {
-      const chNum = parseInt(scope.replace('ch', ''));
-      questions = DATA.QUESTIONS.filter(q => q.chapter === chNum);
-    }
-
-    if (shuffle) {
-      questions = shuffleArray(questions);
-    }
-
-    const count = countVal === 'all' ? questions.length : parseInt(countVal);
-    questions = questions.slice(0, Math.min(count, questions.length));
+    const session = QUIZ.buildSession({
+      chapter: quizSetup.chapter,
+      kLevel: quizSetup.kLevel,
+      mode: quizSetup.mode,
+      scope: quizSetup.scope,
+      wrongIds: state.wrongBook
+    });
+    const questions = session.questions;
 
     if (questions.length === 0) {
-      showToast('沒有符合條件的題目', 'error');
+      showToast(uiText('沒有符合條件的題目', 'No questions match the current filters'), 'error');
       return;
     }
 
@@ -1189,7 +1222,8 @@
       timePerQuestion: 60,
       timeRemaining: timerOn ? 60 : 0,
       selectedOption: null,
-      showExplain: false
+      showExplain: false,
+      setup: { ...quizSetup }
     };
 
     state.hearts = 3;
@@ -1253,23 +1287,27 @@
     if (!q) return;
 
     const labels = ['A', 'B', 'C', 'D'];
+    const optionCount = Math.max(q.options_zh?.length || 0, q.options_en?.length || 0);
+    const kLevel = QUIZ.getKLevel(q);
+    const revealed = QUIZ.isAnswerVisible(quizState);
 
     const html = `
       <div class="istqb-quiz-question">
         <div class="istqb-quiz-header">
-          <div class="istqb-quiz-progress">題目 ${quizState.currentIndex + 1} / ${quizState.questions.length}</div>
+          <div class="istqb-quiz-progress">${escapeHtml(uiText(`題目 ${quizState.currentIndex + 1} / ${quizState.questions.length}`, `Question ${quizState.currentIndex + 1} / ${quizState.questions.length}`))}</div>
           ${quizState.timerOn ? `<div class="istqb-quiz-timer" id="quiz-timer-display">${Math.floor(quizState.timeRemaining / 60)}:${(quizState.timeRemaining % 60).toString().padStart(2, '0')}</div>` : ''}
-          <div class="istqb-quiz-chapter-tag">第 ${q.chapter} 章 · ${q.lo} · ${q.tag}</div>
+          <div class="istqb-quiz-chapter-tag">${escapeHtml(uiText(`第 ${q.chapter} 章`, `Chapter ${q.chapter}`))} · ${escapeHtml(q.lo || '')} · ${escapeHtml(kLevel)}</div>
         </div>
         <div class="istqb-quiz-prompt">
-          ${state.langMode !== 'en' ? `<div class="istqb-quiz-prompt-zh">${q.prompt_zh}</div>` : ''}
-          ${state.langMode !== 'zh' ? `<div class="istqb-quiz-prompt-en">${q.prompt_en}</div>` : ''}
+          ${state.langMode !== 'en' ? `<div class="istqb-quiz-prompt-zh">${escapeHtml(q.prompt_zh)}</div>` : ''}
+          ${state.langMode !== 'zh' ? `<div class="istqb-quiz-prompt-en">${escapeHtml(q.prompt_en)}</div>` : ''}
         </div>
-        <div class="istqb-quiz-choices">
-          ${q.options_zh.map((opt_zh, i) => {
-            const opt_en = q.options_en[i];
+        <div class="istqb-quiz-choices" role="radiogroup" aria-label="${escapeHtml(uiText('答案選項', 'Answer choices'))}">
+          ${Array.from({ length: optionCount }).map((_, i) => {
+            const opt_zh = q.options_zh[i] || '';
+            const opt_en = q.options_en[i] || '';
             let classes = 'istqb-quiz-choice';
-            if (quizState.showExplain) {
+            if (revealed) {
               classes += ' disabled';
               if (i === q.answer) classes += ' correct';
               else if (i === quizState.selectedOption) classes += ' incorrect';
@@ -1277,36 +1315,66 @@
               classes += ' selected';
             }
             return `
-              <div class="${classes}" data-option="${i}">
-                <div class="istqb-quiz-choice-label">${labels[i]}</div>
+              <button type="button" class="${classes}" data-option="${i}" role="radio" aria-checked="${quizState.selectedOption === i ? 'true' : 'false'}" ${revealed ? 'disabled' : ''}>
+                <div class="istqb-quiz-choice-label">${labels[i] || (i + 1)}</div>
                 <div class="istqb-quiz-choice-text">
-                  ${state.langMode !== 'en' ? `<div class="istqb-quiz-choice-zh">${opt_zh}</div>` : ''}
-                  ${state.langMode !== 'zh' ? `<div class="istqb-quiz-choice-en">${opt_en}</div>` : ''}
+                  ${state.langMode !== 'en' ? `<div class="istqb-quiz-choice-zh">${escapeHtml(opt_zh)}</div>` : ''}
+                  ${state.langMode !== 'zh' ? `<div class="istqb-quiz-choice-en">${escapeHtml(opt_en)}</div>` : ''}
                 </div>
-              </div>
+              </button>
             `;
           }).join('')}
         </div>
-        <div class="istqb-quiz-explain ${quizState.showExplain ? 'visible' : ''}">
-          <div class="istqb-quiz-explain-label">📚 解析</div>
-          ${state.langMode !== 'en' ? `<div class="istqb-quiz-explain-zh">${q.explain_zh}</div>` : ''}
-          ${state.langMode !== 'zh' ? `<div class="istqb-quiz-explain-en">${q.explain_en}</div>` : ''}
+        <div class="istqb-quiz-explain ${revealed ? 'visible' : ''}" ${revealed ? '' : 'hidden'}>
+          ${revealed ? renderQuizExplanation(q) : ''}
         </div>
         <div class="istqb-quiz-actions">
-          <button class="istqb-btn istqb-btn-secondary" id="quit-quiz">放棄練習</button>
-          ${!quizState.showExplain ? `
+          <button class="istqb-btn istqb-btn-secondary" id="quit-quiz">${escapeHtml(uiText('放棄練習', 'Quit practice'))}</button>
+          ${!revealed ? `
             <button class="istqb-btn istqb-btn-primary" id="submit-answer" ${quizState.selectedOption === null ? 'disabled' : ''}>
-              確認作答
+              ${escapeHtml(uiText('確認作答', 'Submit answer'))}
             </button>
           ` : `
             <button class="istqb-btn istqb-btn-primary" id="next-question">
-              ${quizState.currentIndex < quizState.questions.length - 1 ? '下一題 →' : '查看結果'}
+              ${quizState.currentIndex < quizState.questions.length - 1 ? escapeHtml(uiText('下一題 →', 'Next question →')) : escapeHtml(uiText('查看結果', 'View results'))}
             </button>
           `}
         </div>
       </div>
     `;
     panel.innerHTML = html;
+    if (revealed) {
+      document.querySelector('.istqb-quiz-explain.visible')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  function renderQuizExplanation(q) {
+    const kLevel = QUIZ.getKLevel(q);
+    const notes = QUIZ.getNotes(q, state.langMode);
+    const noteItems = notes.map(note => {
+      if (note && typeof note === 'object') {
+        return `<li>${renderLocalizedPair(note.zh, note.en, 'istqb-quiz-note-text')}</li>`;
+      }
+      return `<li>${escapeHtml(note)}</li>`;
+    }).join('');
+
+    return `
+      <div class="istqb-quiz-explain-label">📚 ${escapeHtml(uiText('解析', 'Explanation'))}</div>
+      <div class="istqb-quiz-explain-meta">
+        <div><strong>${escapeHtml(uiText('學習目標 LO', 'Learning objective'))}：</strong>${escapeHtml(q.lo || '—')}</div>
+        <div><strong>${escapeHtml(uiText('K 級別', 'K-level'))}：</strong>${escapeHtml(kLevel || '—')}</div>
+      </div>
+      ${state.langMode !== 'en' ? `<div class="istqb-quiz-explain-zh">${escapeHtml(q.explain_zh)}</div>` : ''}
+      ${state.langMode !== 'zh' ? `<div class="istqb-quiz-explain-en">${escapeHtml(q.explain_en)}</div>` : ''}
+      ${noteItems ? `
+        <div class="istqb-quiz-notes">
+          <div class="istqb-quiz-notes-label">${escapeHtml(uiText('備註／標記', 'Notes / flags'))}</div>
+          <ul>${noteItems}</ul>
+        </div>
+      ` : ''}
+    `;
   }
 
   function selectOption(optionIndex) {
@@ -1390,31 +1458,31 @@
     const passed = percent >= 70;
 
     const icon = passed ? '🎉' : '📚';
-    const title = passed ? '恭喜通過！' : '再接再厲！';
+    const title = passed ? uiText('恭喜通過！', 'Passed!') : uiText('再接再厲！', 'Keep practicing!');
 
     const html = `
       <div class="istqb-quiz-result">
         <div class="istqb-quiz-result-icon">${icon}</div>
-        <div class="istqb-quiz-result-title">${title}</div>
+        <div class="istqb-quiz-result-title">${escapeHtml(title)}</div>
         <div class="istqb-quiz-result-score">${correct} / ${total} (${percent}%)</div>
         <div class="istqb-quiz-result-stats">
           <div class="istqb-quiz-result-stat">
             <div class="istqb-quiz-result-stat-value" style="color:var(--istqb-success);">${correct}</div>
-            <div class="istqb-quiz-result-stat-label">答對</div>
+            <div class="istqb-quiz-result-stat-label">${escapeHtml(uiText('答對', 'Correct'))}</div>
           </div>
           <div class="istqb-quiz-result-stat">
             <div class="istqb-quiz-result-stat-value" style="color:var(--istqb-danger);">${quizState.wrong}</div>
-            <div class="istqb-quiz-result-stat-label">答錯</div>
+            <div class="istqb-quiz-result-stat-label">${escapeHtml(uiText('答錯', 'Incorrect'))}</div>
           </div>
           <div class="istqb-quiz-result-stat">
             <div class="istqb-quiz-result-stat-value" style="color:var(--istqb-accent);">${state.bestCombo}</div>
-            <div class="istqb-quiz-result-stat-label">最高連擊</div>
+            <div class="istqb-quiz-result-stat-label">${escapeHtml(uiText('最高連擊', 'Best combo'))}</div>
           </div>
         </div>
         <div class="istqb-quiz-result-actions">
-          <button class="istqb-btn istqb-btn-secondary" id="back-to-setup">返回設定</button>
-          <button class="istqb-btn istqb-btn-primary" id="retry-quiz">再練一次</button>
-          ${state.wrongBook.length > 0 ? `<button class="istqb-btn istqb-btn-danger" id="practice-wrong">練習錯題 (${state.wrongBook.length})</button>` : ''}
+          <button class="istqb-btn istqb-btn-secondary" id="back-to-setup">${escapeHtml(uiText('返回設定', 'Back to setup'))}</button>
+          <button class="istqb-btn istqb-btn-primary" id="retry-quiz">${escapeHtml(uiText('再練一次', 'Practice again'))}</button>
+          ${state.wrongBook.length > 0 ? `<button class="istqb-btn istqb-btn-danger" id="practice-wrong">${escapeHtml(uiText(`練習錯題 (${state.wrongBook.length})`, `Practice wrong answers (${state.wrongBook.length})`))}</button>` : ''}
         </div>
       </div>
     `;
@@ -1459,7 +1527,7 @@
         ` : `
           <div class="istqb-wrongbook-list">
             ${state.wrongBook.map(qid => {
-              const q = DATA.QUESTIONS.find(x => x.id === qid);
+              const q = findQuestion(qid);
               if (!q) return '';
               return `
                 <div class="istqb-wrongbook-item">
@@ -1497,7 +1565,7 @@
         case 'B2': {
           const ch2Sections = DATA.SECTIONS.filter(s => s.chapter === 2);
           const allRead = ch2Sections.every(s => state.readUnits.includes(s.id));
-          const ch2Qs = DATA.QUESTIONS.filter(q => q.chapter === 2);
+          const ch2Qs = getAllQuestions().filter(q => q.chapter === 2);
           const ch2Answered = ch2Qs.filter(q => state.answered[q.id] !== undefined);
           const ch2Correct = ch2Qs.filter(q => state.answered[q.id] === q.answer);
           const accuracy = ch2Answered.length > 0 ? (ch2Correct.length / ch2Answered.length) : 0;
@@ -1507,7 +1575,7 @@
         case 'B3': {
           const ch3Sections = DATA.SECTIONS.filter(s => s.chapter === 3);
           const allRead = ch3Sections.every(s => state.readUnits.includes(s.id));
-          const ch3Qs = DATA.QUESTIONS.filter(q => q.chapter === 3);
+          const ch3Qs = getAllQuestions().filter(q => q.chapter === 3);
           const ch3Answered = ch3Qs.filter(q => state.answered[q.id] !== undefined);
           const ch3Correct = ch3Qs.filter(q => state.answered[q.id] === q.answer);
           const accuracy = ch3Answered.length > 0 ? (ch3Correct.length / ch3Answered.length) : 0;
@@ -1525,8 +1593,8 @@
         }
         case 'B6': {
           const allDaysComplete = DATA.SPRINT_DAYS.every(d => state.sprintDays[d.day] === true);
-          const allQsAnswered = DATA.QUESTIONS.filter(q => state.answered[q.id] !== undefined);
-          const allQsCorrect = DATA.QUESTIONS.filter(q => state.answered[q.id] === q.answer);
+          const allQsAnswered = getAllQuestions().filter(q => state.answered[q.id] !== undefined);
+          const allQsCorrect = getAllQuestions().filter(q => state.answered[q.id] === q.answer);
           const accuracy = allQsAnswered.length > 0 ? (allQsCorrect.length / allQsAnswered.length) : 0;
           earned = allDaysComplete && accuracy >= 0.7 && allQsAnswered.length >= 10;
           break;
@@ -1569,6 +1637,25 @@
     if (e.key === 'Tab') {
       trapModalFocus(e);
       return;
+    }
+
+    if (quizState && quizState.inProgress && !quizState.showExplain && !document.getElementById('reading-modal') && !document.getElementById('sprint-day-modal')) {
+      const key = e.key.toUpperCase();
+      const letterIndex = ['A', 'B', 'C', 'D'].indexOf(key);
+      const numberIndex = ['1', '2', '3', '4'].indexOf(e.key);
+      const optionIndex = letterIndex >= 0 ? letterIndex : numberIndex;
+      const current = quizState.questions[quizState.currentIndex];
+      const optionCount = Math.max(current?.options_zh?.length || 0, current?.options_en?.length || 0);
+      if (optionIndex >= 0 && optionIndex < optionCount) {
+        e.preventDefault();
+        selectOption(optionIndex);
+        return;
+      }
+      if (e.key === 'Enter' && quizState.selectedOption !== null && e.target && e.target.id !== 'submit-answer') {
+        e.preventDefault();
+        submitAnswer();
+        return;
+      }
     }
 
     if (e.key === 'Escape') {
@@ -1746,6 +1833,26 @@
     }
 
     // Quiz
+    if (target.closest('[data-quiz-chapter]')) {
+      quizSetup.chapter = target.closest('[data-quiz-chapter]').dataset.quizChapter;
+      renderPanel('quiz');
+      return;
+    }
+    if (target.closest('[data-quiz-klevel]')) {
+      quizSetup.kLevel = target.closest('[data-quiz-klevel]').dataset.quizKlevel;
+      renderPanel('quiz');
+      return;
+    }
+    if (target.closest('[data-quiz-mode]')) {
+      quizSetup.mode = target.closest('[data-quiz-mode]').dataset.quizMode;
+      renderPanel('quiz');
+      return;
+    }
+    if (target.closest('[data-quiz-scope]')) {
+      quizSetup.scope = target.closest('[data-quiz-scope]').dataset.quizScope;
+      renderPanel('quiz');
+      return;
+    }
     if (target.id === 'start-quiz') {
       startQuiz();
       return;
@@ -1773,6 +1880,7 @@
       return;
     }
     if (target.id === 'retry-quiz') {
+      if (quizState?.setup) quizSetup = { ...quizSetup, ...quizState.setup };
       quizState = null;
       renderPanel('quiz');
       setTimeout(() => {
@@ -1782,11 +1890,10 @@
       return;
     }
     if (target.id === 'practice-wrong') {
+      quizSetup.scope = 'wrong';
       quizState = null;
       renderPanel('quiz');
       setTimeout(() => {
-        const scope = document.getElementById('quiz-scope');
-        if (scope) scope.value = 'wrong';
         const btn = document.getElementById('start-quiz');
         if (btn) btn.click();
       }, 100);
