@@ -1329,11 +1329,79 @@ function isPublicHtmlPath(pathname) {
   return PUBLIC_HTML_PATHS.has(trimmed);
 }
 
+function trimPathname(pathname) {
+  const path = normalizePathname(pathname);
+  if (path.length > 1) return path.replace(/\/+$/, '') || '/';
+  return path || '/';
+}
+
+function isRedirectStatus(status) {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+function prettyHtmlCandidates(pathname) {
+  const path = trimPathname(pathname);
+  if (path === '/' || path === '/index.html' || path === '/index') {
+    return ['/', '/index.html'];
+  }
+  if (path === '/istqb' || path === '/istqb.html') {
+    // Cloudflare Pages pretty URLs: request /istqb, never /istqb.html
+    return ['/istqb', '/istqb.html'];
+  }
+  if (path === '/404' || path === '/404.html') {
+    return ['/404', '/404.html'];
+  }
+  return null;
+}
+
+function buildAssetRequest(request, pathname) {
+  const url = new URL(request.url);
+  url.pathname = pathname;
+  const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+  return new Request(url.toString(), {
+    method,
+    headers: request.headers,
+    redirect: 'manual'
+  });
+}
+
+async function fetchAssetFollowingPrettyRedirects(env, request, assetPath) {
+  const origin = new URL(request.url).origin;
+  const seen = new Set();
+  let currentPath = assetPath;
+  let response = null;
+
+  for (let hop = 0; hop < 4; hop++) {
+    if (seen.has(currentPath)) break;
+    seen.add(currentPath);
+
+    response = await env.ASSETS.fetch(buildAssetRequest(request, currentPath));
+    if (!response || !isRedirectStatus(response.status)) return response;
+
+    const location = response.headers.get('Location');
+    if (!location) return response;
+
+    const nextUrl = new URL(location, new URL(currentPath, origin));
+    if (nextUrl.origin !== origin) return response;
+    currentPath = nextUrl.pathname || '/';
+  }
+
+  return response;
+}
+
+async function fetchFirstAvailableAsset(env, request, candidates) {
+  let lastResponse = null;
+  for (const candidate of candidates) {
+    lastResponse = await fetchAssetFollowingPrettyRedirects(env, request, candidate);
+    if (lastResponse && lastResponse.ok) return lastResponse;
+  }
+  return lastResponse;
+}
+
 async function serveNotFoundPage(request, env) {
   if (env.ASSETS) {
     try {
-      const notFoundRequest = new Request(new URL('/404.html', request.url), { method: 'GET' });
-      const page = await env.ASSETS.fetch(notFoundRequest);
+      const page = await fetchFirstAvailableAsset(env, request, ['/404', '/404.html']);
       if (page && page.ok) {
         return new Response(page.body, {
           status: 404,
@@ -1386,12 +1454,20 @@ async function serveStaticAsset(request, env) {
     return serveNotFoundPage(request, env);
   }
 
-  let assetRequest = request;
-  if (pathname === '/istqb' || pathname === '/istqb/') {
-    assetRequest = new Request(new URL('/istqb.html', url), request);
+  const htmlCandidates = prettyHtmlCandidates(pathname);
+  const assetResponse = htmlCandidates
+    ? await fetchFirstAvailableAsset(env, request, htmlCandidates)
+    : await fetchAssetFollowingPrettyRedirects(env, request, pathname);
+
+  if (!assetResponse) {
+    return serveNotFoundPage(request, env);
   }
 
-  const assetResponse = await env.ASSETS.fetch(assetRequest);
+  // Never pass a Pages pretty-URL 308 back to the browser for HTML routes.
+  if (isRedirectStatus(assetResponse.status) && htmlCandidates) {
+    return serveNotFoundPage(request, env);
+  }
+
   const contentType = assetResponse.headers.get('Content-Type') || '';
   const looksLikeHtmlFallback = assetResponse.ok
     && contentType.includes('text/html')

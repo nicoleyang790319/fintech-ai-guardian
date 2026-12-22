@@ -68,20 +68,59 @@ class MockD1Database {
   }
 }
 
+function readAssetFile(pathname) {
+  const relative = normalize(pathname).replace(/^(\.\.[/\\])+/, '');
+  const filePath = join(projectRoot, relative);
+  if (!filePath.startsWith(projectRoot) || !existsSync(filePath) || !statSync(filePath).isFile()) {
+    return null;
+  }
+  const body = readFileSync(filePath);
+  const type = MIME_TYPES[extname(filePath).toLowerCase()] || 'application/octet-stream';
+  return new Response(body, { status: 200, headers: { 'Content-Type': type } });
+}
+
 function createAssetsBinding() {
   return {
     async fetch(request) {
       const url = new URL(typeof request === 'string' ? request : request.url);
       let pathname = decodeURIComponent(url.pathname);
       if (pathname === '/') pathname = '/index.html';
-      const relative = normalize(pathname).replace(/^(\.\.[/\\])+/, '');
-      const filePath = join(projectRoot, relative);
-      if (!filePath.startsWith(projectRoot) || !existsSync(filePath) || !statSync(filePath).isFile()) {
-        return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return readAssetFile(pathname) || new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
+  };
+}
+
+// Mimic Cloudflare Pages pretty URLs: /foo.html 308s to /foo, and /foo serves foo.html.
+function createCloudflarePagesAssetsBinding() {
+  return {
+    async fetch(request) {
+      const url = new URL(typeof request === 'string' ? request : request.url);
+      const pathname = decodeURIComponent(url.pathname);
+
+      if (pathname.toLowerCase().endsWith('.html')) {
+        const prettyPath = pathname.toLowerCase() === '/index.html'
+          ? '/'
+          : (pathname.slice(0, -5) || '/');
+        return new Response(null, {
+          status: 308,
+          headers: { Location: prettyPath }
+        });
       }
-      const body = readFileSync(filePath);
-      const type = MIME_TYPES[extname(filePath).toLowerCase()] || 'application/octet-stream';
-      return new Response(body, { status: 200, headers: { 'Content-Type': type } });
+
+      if (pathname === '/' || pathname === '') {
+        return readAssetFile('/index.html') || new Response('Not Found', { status: 404 });
+      }
+
+      const exact = readAssetFile(pathname);
+      if (exact) return exact;
+
+      if (!extname(pathname)) {
+        const htmlPath = `${pathname.replace(/\/+$/, '')}.html`;
+        const pretty = readAssetFile(htmlPath);
+        if (pretty) return pretty;
+      }
+
+      return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
   };
 }
@@ -95,6 +134,8 @@ export async function createTestEnv() {
     ASSETS: createAssetsBinding()
   };
 }
+
+export { createCloudflarePagesAssetsBinding };
 
 export async function startWorkerServer(port = 8765) {
   const workerModule = await import(`../_worker.js?t=${Date.now()}`);
