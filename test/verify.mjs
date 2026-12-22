@@ -939,6 +939,68 @@ const tests = [
       assertEqual(res.status, 404, `${path} blocked`);
     }
   }),
+
+  test('Cloudflare Pages .html 308s do not loop and HTML routes return 200', async () => {
+    const { createCloudflarePagesAssetsBinding } = await import('./server.mjs');
+    const pagesEnv = {
+      ...env,
+      ASSETS: createCloudflarePagesAssetsBinding()
+    };
+
+    async function fetchFollowingWorkerRedirects(path) {
+      const seen = [];
+      let current = path;
+      for (let hop = 0; hop < 5; hop++) {
+        if (seen.includes(current)) {
+          throw new Error(`redirect loop for ${path}: ${seen.join(' -> ')} -> ${current}`);
+        }
+        seen.push(current);
+        const res = await worker.fetch(new Request(`http://localhost${current}`), pagesEnv);
+        if (res.status >= 300 && res.status < 400) {
+          const location = res.headers.get('Location');
+          assert(location, `${path} redirect missing Location`);
+          current = new URL(location, 'http://localhost').pathname;
+          continue;
+        }
+        return { res, hops: seen };
+      }
+      throw new Error(`${path} exceeded redirect limit: ${seen.join(' -> ')}`);
+    }
+
+    for (const path of ['/', '/index.html', '/istqb', '/istqb/', '/istqb.html']) {
+      const first = await worker.fetch(new Request(`http://localhost${path}`), pagesEnv);
+      assertEqual(first.status, 200, `${path} first response status`);
+      const firstType = first.headers.get('Content-Type') || '';
+      assert(firstType.includes('text/html'), `${path} first response is HTML`);
+      const firstHtml = await first.text();
+      assert(firstHtml.includes('<html'), `${path} first response has HTML body`);
+
+      const { res } = await fetchFollowingWorkerRedirects(path);
+      assertEqual(res.status, 200, `${path} final status`);
+      const html = await res.text();
+      if (path === '/' || path === '/index.html') {
+        assert(html.includes('Fintech AI 守護者'), `${path} serves homepage`);
+      } else {
+        assert(html.includes('ISTQB') || html.includes('istqb'), `${path} serves ISTQB page`);
+      }
+    }
+
+    for (const path of ['/this-page-does-not-exist/', '/foo/bar/', '/istqb/anything', '/README.md']) {
+      const res = await worker.fetch(new Request(`http://localhost${path}`), pagesEnv);
+      assertEqual(res.status, 404, `${path} still 404 under Pages pretty URLs`);
+      const html = await res.text();
+      assert(html.includes('找不到這個頁面'), `${path} still serves friendly 404.html`);
+      assert(html.includes('返回首頁'), `${path} 404 page has home link`);
+    }
+
+    const robotsRes = await worker.fetch(new Request('http://localhost/robots.txt'), pagesEnv);
+    assertEqual(robotsRes.status, 200, 'robots status under Pages pretty URLs');
+    const robotsType = robotsRes.headers.get('Content-Type') || '';
+    assert(robotsType.includes('text/plain'), 'robots content type under Pages pretty URLs');
+
+    const unauth = await worker.fetch(new Request('http://localhost/api/progress'), pagesEnv);
+    assertEqual(unauth.status, 401, 'unauthenticated API still 401');
+  }),
 ];
 
 // ========== Main ==========
