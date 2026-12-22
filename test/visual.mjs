@@ -4,10 +4,10 @@
  */
 
 import { chromium } from 'playwright';
-import { spawn, execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { existsSync, mkdirSync, copyFileSync } from 'fs';
+import { startWorkerServer } from './server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -29,65 +29,12 @@ let server;
 let serverPort = 8765;
 
 async function startServer() {
-  return new Promise((resolve, reject) => {
-    // Use Python's simple HTTP server which is more reliable
-    server = spawn('python3', ['-m', 'http.server', String(serverPort)], {
-      cwd: projectRoot,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-    
-    let started = false;
-    
-    const checkServer = async () => {
-      try {
-        const response = await fetch(`http://localhost:${serverPort}/`);
-        if (response.ok) {
-          if (!started) {
-            started = true;
-            resolve();
-          }
-          return true;
-        }
-      } catch (e) {
-        // Server not ready yet
-      }
-      return false;
-    };
-    
-    server.stderr.on('data', (data) => {
-      // Python http.server logs to stderr
-      const output = data.toString();
-      if (output.includes('Serving HTTP') && !started) {
-        setTimeout(checkServer, 300);
-      }
-    });
-    
-    server.on('error', reject);
-    server.on('exit', (code) => {
-      if (!started) reject(new Error(`Server exited with code ${code}`));
-    });
-    
-    // Poll for server readiness
-    const pollInterval = setInterval(async () => {
-      const ready = await checkServer();
-      if (ready) {
-        clearInterval(pollInterval);
-      }
-    }, 300);
-    
-    setTimeout(() => {
-      clearInterval(pollInterval);
-      if (!started) {
-        started = true;
-        resolve();
-      }
-    }, 5000);
-  });
+  server = await startWorkerServer(serverPort);
 }
 
 async function stopServer() {
-  if (server) {
-    server.kill();
+  if (server?.close) {
+    await server.close();
   }
 }
 
@@ -119,20 +66,24 @@ async function runVisualTests() {
       
       const page = await context.newPage();
       const errors = [];
+      const failedAssets = [];
       
       page.on('console', msg => {
         if (msg.type() === 'error') {
           const text = msg.text();
-          // Ignore expected 404s for API endpoints when testing static files
-          if (text.includes('404') || text.includes('/api/') || text.includes('Failed to load resource')) {
-            return;
-          }
           errors.push(text);
         }
       });
       
       page.on('pageerror', error => {
         errors.push(error.message);
+      });
+
+      page.on('response', response => {
+        const type = response.request().resourceType();
+        if (response.status() >= 400 && ['stylesheet', 'script', 'image', 'font', 'media'].includes(type)) {
+          failedAssets.push(`${response.status()} ${type} ${response.url()}`);
+        }
       });
       
       try {
@@ -208,7 +159,7 @@ async function runVisualTests() {
             }
             
             // Check login form renders
-            const loginForm = await loginGate.$('#auth-login.active');
+            const loginForm = await loginGate.$('form#auth-login.active');
             if (loginForm) {
               console.log('  ✅ Login form renders');
             } else {
@@ -333,7 +284,7 @@ async function runVisualTests() {
         await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
         await page.waitForTimeout(600);
         const sprintCards = await page.$$('.istqb-sprint-card');
-        const firstCard = page.locator('.istqb-sprint-card[data-day="1"]');
+        const firstCard = page.locator('.istqb-sprint-card[data-day="1"] .istqb-sprint-card__open');
         let sprintFlowOk = sprintCards.length === 8;
         if (!sprintFlowOk) {
           console.log(`  ❌ Expected 8 sprint cards, found ${sprintCards.length}`);
@@ -394,7 +345,7 @@ async function runVisualTests() {
         await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
         await page.waitForTimeout(600);
         const istqbGateText = await page.evaluate(() => document.body.innerText);
-        const istqbRound1Btn = await page.$('a[href="index.html"]');
+        const istqbRound1Btn = await page.$('a[href="/"], a[href="index.html"]');
         const istqbBlocked = istqbGateText.includes('請先完成第 1 次能力自評') && !!istqbRound1Btn;
         if (istqbBlocked) {
           console.log('  ✅ ISTQB blocked until Round 1 is submitted');
@@ -524,17 +475,220 @@ async function runVisualTests() {
         }
 
         const round1UiOk = !!(onboardingBanner && assessmentPage && lockedTabs.length >= 3 && submitBtn && !prefilledNicole && !overlapIssue);
+
+        // QA fixes: language, Day 8 progress, focus trap, 404, header, forms
+        console.log(`\n  Testing QA language, Day 8, focus, 404, and header...`);
+        await mockAuthMe(completedAssessments);
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(500);
+        await page.click('.istqb-lang-btn[data-lang="en"]');
+        await page.waitForTimeout(300);
+        const englishCardText = await page.evaluate(() => document.querySelector('.istqb-sprint-card[data-day="1"]')?.innerText || '');
+        const englishCardsOk = englishCardText.includes('View materials') && englishCardText.includes('Read ') && englishCardText.includes('Chapter 1');
+        if (englishCardsOk) {
+          console.log('  ✅ English mode updates sprint card copy');
+        } else {
+          console.log(`  ❌ English sprint cards not localized: ${englishCardText.slice(0, 120)}`);
+        }
+
+        await page.click('.istqb-sprint-card[data-day="1"] .istqb-sprint-card__open');
+        await page.waitForSelector('#sprint-day-modal.active');
+        const englishDayText = await page.evaluate(() => document.getElementById('sprint-day-modal')?.innerText || '');
+        const englishDayOk = englishDayText.includes("Today's learning objectives") && englishDayText.includes('Close');
+        if (englishDayOk) {
+          console.log('  ✅ English day modal is localized');
+        } else {
+          console.log('  ❌ English day modal missing localized labels');
+        }
+
+        const firstMaterial = page.locator('.istqb-sprint-material').first();
+        await firstMaterial.click();
+        await page.waitForSelector('#reading-modal.active');
+        await page.waitForTimeout(150);
+        const englishReading = await page.evaluate(() => document.getElementById('reading-modal')?.innerText || '');
+        const englishReadingOk = englishReading.includes('Learning objectives')
+          && englishReading.includes('Core concepts')
+          && englishReading.includes('Practical case / checkpoints')
+          && englishReading.includes('Practice prompt');
+        if (englishReadingOk) {
+          console.log('  ✅ English mode shows all four reading sections');
+        } else {
+          console.log('  ❌ English reading modal missing structured sections');
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-en-reading-${viewport.name}.png`), fullPage: false });
+
+        const focusInsideReading = await page.evaluate(() => {
+          const modal = document.getElementById('reading-modal');
+          return !!(modal && modal.contains(document.activeElement));
+        });
+        await page.keyboard.press('Tab');
+        const tabStayedInReading = await page.evaluate(() => {
+          const modal = document.getElementById('reading-modal');
+          return !!(modal && modal.contains(document.activeElement));
+        });
+        if (focusInsideReading && tabStayedInReading) {
+          console.log('  ✅ Reading modal keeps keyboard focus inside');
+        } else {
+          console.log('  ❌ Reading modal focus trap failed');
+        }
+
+        await page.click('#mark-read-btn');
+        await page.waitForTimeout(300);
+        const markReadFocus = await page.evaluate(() => document.activeElement?.id === 'mark-read-btn');
+        if (markReadFocus) {
+          console.log('  ✅ Mark-as-read keeps focus on the button');
+        } else {
+          console.log('  ❌ Mark-as-read lost focus');
+        }
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(350);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(350);
+
+        await page.click('.istqb-lang-btn[data-lang="zh"]');
+        await page.waitForTimeout(200);
+        await page.click('.istqb-sprint-card[data-day="8"] .istqb-sprint-card__open');
+        await page.waitForSelector('#sprint-day-modal.active');
+        const day8Text = await page.evaluate(() => document.getElementById('sprint-day-modal')?.innerText || '');
+        const day8ProgressOk = day8Text.includes('0 / 8') && day8Text.includes('總複習與模擬考導讀');
+        if (day8ProgressOk) {
+          console.log('  ✅ Day 8 progress counts 8 materials including review');
+        } else {
+          console.log(`  ❌ Day 8 progress/review missing: ${day8Text.slice(0, 180)}`);
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-day8-${viewport.name}.png`), fullPage: false });
+        await page.click('.istqb-sprint-material[data-extra="day8-review"]');
+        await page.waitForSelector('#reading-modal.active');
+        const reviewHasMark = await page.$('#mark-read-btn');
+        if (reviewHasMark) {
+          console.log('  ✅ Day 8 review has mark-as-read');
+        } else {
+          console.log('  ❌ Day 8 review missing mark-as-read');
+        }
+        await page.screenshot({ path: join(artifactsDir, `screenshot-day8-review-${viewport.name}.png`), fullPage: false });
+        if (reviewHasMark) {
+          await page.click('#mark-read-btn');
+          await page.waitForTimeout(300);
+        }
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        const day8AfterRead = await page.evaluate(() => document.getElementById('sprint-day-modal')?.innerText || '');
+        const day8MarkedOk = day8AfterRead.includes('1 / 8');
+        if (day8MarkedOk) {
+          console.log('  ✅ Day 8 review mark-as-read updates progress to 1 / 8');
+        } else {
+          console.log(`  ❌ Day 8 progress did not update after review mark-as-read: ${day8AfterRead.slice(0, 180)}`);
+        }
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+
+        const nestedInteractive = await page.evaluate(() => {
+          return [...document.querySelectorAll('.istqb-sprint-card')].some(card => card.getAttribute('role') === 'button' || card.querySelector('[role="button"] input, [role="button"] .istqb-sprint-check'));
+        });
+        const checkHeight = await page.evaluate(() => {
+          const check = document.querySelector('.istqb-sprint-check');
+          return check ? check.getBoundingClientRect().height : 0;
+        });
+        if (!nestedInteractive && checkHeight >= 44) {
+          console.log('  ✅ Sprint cards avoid nested interactives and keep 44px check target');
+        } else {
+          console.log(`  ❌ Sprint card a11y issue nested=${nestedInteractive} height=${checkHeight}`);
+        }
+
+        const checkbox = page.locator('.istqb-sprint-check input[data-day="1"]');
+        await checkbox.focus();
+        await page.keyboard.press('Space');
+        await page.waitForTimeout(250);
+        const checkboxFocusKept = await page.evaluate(() => document.activeElement?.matches('.istqb-sprint-check input[data-day="1"]'));
+        if (checkboxFocusKept) {
+          console.log('  ✅ Checkbox Space re-render keeps focus');
+        } else {
+          console.log('  ❌ Checkbox Space re-render lost focus');
+        }
+
+        let headerOk = true;
+        if (viewport.name === 'mobile') {
+          const headerLayout = await page.evaluate(() => {
+            const toggle = document.querySelector('.istqb-lang-toggle');
+            const switcher = document.querySelector('.istqb-switcher');
+            const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+            if (!toggle || !switcher) return { ok: false, overflow };
+            const t = toggle.getBoundingClientRect();
+            const s = switcher.getBoundingClientRect();
+            return {
+              ok: t.width > 200 && s.width > 80 && t.bottom <= s.top + 1 && !overflow,
+              overflow,
+              toggleWidth: t.width,
+              switcherTop: s.top,
+              toggleBottom: t.bottom
+            };
+          });
+          headerOk = !!headerLayout.ok;
+          if (headerLayout.ok) {
+            console.log('  ✅ 390px ISTQB header keeps language toggle and back link tidy');
+          } else {
+            console.log(`  ❌ 390px ISTQB header layout issue ${JSON.stringify(headerLayout)}`);
+          }
+          await page.screenshot({ path: join(artifactsDir, `screenshot-istqb-header-${viewport.name}.png`), fullPage: false });
+        }
+
+        const notFound = await page.goto(`http://localhost:${serverPort}/this-page-does-not-exist/`, { waitUntil: 'networkidle' });
+        const notFoundStatus = notFound?.status();
+        const notFoundText = await page.evaluate(() => document.body.innerText);
+        const nestedNotFound = await page.goto(`http://localhost:${serverPort}/foo/bar/`, { waitUntil: 'networkidle' });
+        const robots = await page.goto(`http://localhost:${serverPort}/robots.txt`, { waitUntil: 'networkidle' });
+        const robotsType = robots?.headers()['content-type'] || '';
+        const readme = await page.goto(`http://localhost:${serverPort}/README.md`, { waitUntil: 'networkidle' });
+        const notFoundAssetsOk = await page.evaluate(() => {
+          const css = [...document.styleSheets].some(sheet => (sheet.href || '').includes('/style.css'));
+          return css && document.body.innerText.includes('找不到這個頁面');
+        });
+        const notFoundConsoleErrors = errors.filter(text => !text.includes('Failed to load resource: the server responded with a status of 404'));
+        const notFoundOk = notFoundStatus === 404
+          && notFoundText.includes('找不到這個頁面')
+          && nestedNotFound?.status() === 404
+          && robotsType.includes('text/plain')
+          && readme?.status() === 404
+          && notFoundAssetsOk
+          && failedAssets.length === 0
+          && notFoundConsoleErrors.length === 0;
+        if (notFoundOk) {
+          console.log('  ✅ Missing paths return 404 page, robots.txt is text/plain, README is blocked');
+        } else {
+          console.log(`  ❌ 404/robots/README checks failed status=${notFoundStatus} robots=${robotsType} readme=${readme?.status()} assets=${failedAssets.join('; ')} console=${notFoundConsoleErrors.join('; ')}`);
+        }
+        await page.goto(`http://localhost:${serverPort}/foo/bar/`, { waitUntil: 'networkidle' });
+        await page.screenshot({ path: join(artifactsDir, `screenshot-404-${viewport.name}.png`), fullPage: false });
+
+        await page.unroute('**/api/auth/me').catch(() => {});
+        await page.goto(`http://localhost:${serverPort}/`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(400);
+        const homeText = await page.evaluate(() => document.body.innerText);
+        const viewportContent = await page.evaluate(() => document.querySelector('meta[name="viewport"]')?.getAttribute('content') || '');
+        const loginForm = await page.$('form#auth-login');
+        const homeOk = !homeText.includes('闘關') && !viewportContent.includes('user-scalable=no') && !!loginForm;
+        if (homeOk) {
+          console.log('  ✅ Homepage uses 闖關, allows zoom, and wraps login in a form');
+        } else {
+          console.log('  ❌ Homepage typo/viewport/form check failed');
+        }
+
+        const qaOk = englishCardsOk && englishDayOk && englishReadingOk && focusInsideReading && tabStayedInReading && markReadFocus && day8ProgressOk && !!reviewHasMark && day8MarkedOk && !nestedInteractive && checkHeight >= 44 && checkboxFocusKept && notFoundOk && homeOk && headerOk;
         
         // Take screenshot
         const screenshotPath = join(artifactsDir, `screenshot-${viewport.name}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: false });
         console.log(`  📸 Screenshot saved: ${screenshotPath}`);
         
+        const unexpectedConsoleErrors = errors.filter(text => !text.includes('Failed to load resource: the server responded with a status of 404'));
+        if (unexpectedConsoleErrors.length > 0 || failedAssets.length > 0) {
+          console.log(`  ❌ Unexpected console/asset errors: ${[...unexpectedConsoleErrors, ...failedAssets].join(' | ')}`);
+        }
         results.push({
           viewport: viewport.name,
-          errors: errors.length,
+          errors: unexpectedConsoleErrors.length + failedAssets.length,
           hasContent,
-          passed: errors.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk && sprintFlowOk
+          passed: unexpectedConsoleErrors.length === 0 && failedAssets.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk && qaOk && sprintFlowOk
         });
         
       } catch (e) {

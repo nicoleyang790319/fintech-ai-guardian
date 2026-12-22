@@ -10,14 +10,14 @@ window.ISTQB_DATA = {
 
   // 衝刺日程 Day 1-8
   SPRINT_DAYS: [
-    { day: 1, date: "12/21（一）", scope: "第 1 章 1.1–1.2 全章", focus: "AI 譜系、LLM 基礎、基礎／指令微調／推理 LLM、多模態與視覺語言模型、LLM 測試核心能力與應用型態" },
-    { day: 2, date: "12/22（二）", scope: "第 2 章 2.1", focus: "結構化提示詞、軟體測試核心提示技巧、系統提示詞 vs 使用者提示詞" },
-    { day: 3, date: "12/23（三）", scope: "第 2 章 2.2.1–2.2.3", focus: "GenAI 測試分析、測試設計與實作、自動化回歸測試" },
-    { day: 4, date: "12/24（四）", scope: "第 2 章 2.2.4–2.2.5＋2.3", focus: "測試監控與控制、提示技巧選型、輸出評估度量與提示詞迭代優化" },
-    { day: 5, date: "12/25（五）", scope: "第 3 章 3.1", focus: "幻覺、推理錯誤、偏差與非確定性輸出的識別與緩解" },
-    { day: 6, date: "12/26（六）", scope: "第 3 章 3.2–3.4", focus: "資料隱私與資安、能耗與環境、AI 法規與標準框架" },
-    { day: 7, date: "12/27（日）", scope: "第 4 章 4.1–4.2 全章", focus: "LLM 測試基礎設施、RAG、LLM 驅動的代理、微調與 LLMOps" },
-    { day: 8, date: "12/28（一）", scope: "第 5 章 5.1–5.2 全章＋總複習與模擬考", focus: "影子 AI、測試 AI 策略、LLM/SLM 選型、導入與變革管理、跨章模擬考" }
+    { day: 1, date: "12/21（一）", date_en: "12/21 (Mon)", scope: "第 1 章 1.1–1.2 全章", scope_en: "Chapter 1, sections 1.1–1.2", focus: "AI 譜系、LLM 基礎、基礎／指令微調／推理 LLM、多模態與視覺語言模型、LLM 測試核心能力與應用型態", focus_en: "AI spectrum, LLM basics, foundation / instruction-tuned / reasoning LLMs, multimodal and vision-language models, core LLM testing capabilities and application types" },
+    { day: 2, date: "12/22（二）", date_en: "12/22 (Tue)", scope: "第 2 章 2.1", scope_en: "Chapter 2, section 2.1", focus: "結構化提示詞、軟體測試核心提示技巧、系統提示詞 vs 使用者提示詞", focus_en: "Structured prompts, core prompting techniques for software testing, system prompts vs user prompts" },
+    { day: 3, date: "12/23（三）", date_en: "12/23 (Wed)", scope: "第 2 章 2.2.1–2.2.3", scope_en: "Chapter 2, sections 2.2.1–2.2.3", focus: "GenAI 測試分析、測試設計與實作、自動化回歸測試", focus_en: "GenAI test analysis, test design and implementation, automated regression testing" },
+    { day: 4, date: "12/24（四）", date_en: "12/24 (Thu)", scope: "第 2 章 2.2.4–2.2.5＋2.3", scope_en: "Chapter 2, sections 2.2.4–2.2.5 and 2.3", focus: "測試監控與控制、提示技巧選型、輸出評估度量與提示詞迭代優化", focus_en: "Test monitoring and control, choosing prompting techniques, output evaluation metrics, and iterative prompt refinement" },
+    { day: 5, date: "12/25（五）", date_en: "12/25 (Fri)", scope: "第 3 章 3.1", scope_en: "Chapter 3, section 3.1", focus: "幻覺、推理錯誤、偏差與非確定性輸出的識別與緩解", focus_en: "Identifying and mitigating hallucinations, reasoning errors, bias, and non-deterministic output" },
+    { day: 6, date: "12/26（六）", date_en: "12/26 (Sat)", scope: "第 3 章 3.2–3.4", scope_en: "Chapter 3, sections 3.2–3.4", focus: "資料隱私與資安、能耗與環境、AI 法規與標準框架", focus_en: "Data privacy and security, energy and environmental impact, AI regulations and standards frameworks" },
+    { day: 7, date: "12/27（日）", date_en: "12/27 (Sun)", scope: "第 4 章 4.1–4.2 全章", scope_en: "Chapter 4, sections 4.1–4.2", focus: "LLM 測試基礎設施、RAG、LLM 驅動的代理、微調與 LLMOps", focus_en: "LLM test infrastructure, RAG, LLM-powered agents, fine-tuning, and LLMOps" },
+    { day: 8, date: "12/28（一）", date_en: "12/28 (Mon)", scope: "第 5 章 5.1–5.2 全章＋總複習與模擬考", scope_en: "Chapter 5, sections 5.1–5.2, plus review and mock exam", focus: "影子 AI、測試 AI 策略、LLM/SLM 選型、導入與變革管理、跨章模擬考", focus_en: "Shadow AI, testing AI strategy, LLM/SLM selection, adoption and change management, cross-chapter mock exam" }
   ],
 
   // 6 個徽章
