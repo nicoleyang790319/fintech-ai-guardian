@@ -182,47 +182,47 @@
             <button class="auth-tab" data-tab="register" onclick="app.switchAuthTab('register')">首次加入</button>
           </div>
           
-          <div id="auth-login" class="auth-form active">
+          <form id="auth-login" class="auth-form active" novalidate>
             <div class="form-group">
-              <label>Email</label>
-              <input type="email" id="login-email" placeholder="your@email.com" autocomplete="email">
+              <label for="login-email">Email</label>
+              <input type="email" id="login-email" name="email" placeholder="your@email.com" autocomplete="email">
             </div>
             <div class="form-group">
-              <label>PIN 碼</label>
-              <input type="password" id="login-pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
+              <label for="login-pin">PIN 碼</label>
+              <input type="password" id="login-pin" name="pin" placeholder="4-8 位數字" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password">
             </div>
             <div id="login-error" class="form-error"></div>
-            <button class="btn btn--primary btn--block" onclick="app.handleLogin()">登入</button>
-          </div>
+            <button type="submit" class="btn btn--primary btn--block">登入</button>
+          </form>
           
-          <div id="auth-register" class="auth-form">
+          <form id="auth-register" class="auth-form" novalidate>
             <div class="form-group">
-              <label>團隊邀請碼</label>
-              <input type="text" id="register-invite" placeholder="請向團隊管理員索取邀請碼">
+              <label for="register-invite">團隊邀請碼</label>
+              <input type="text" id="register-invite" name="invite" placeholder="請向團隊管理員索取邀請碼">
             </div>
             <div class="form-group">
-              <label>姓名</label>
-              <input type="text" id="register-name" placeholder="您的姓名" autocomplete="name">
+              <label for="register-name">姓名</label>
+              <input type="text" id="register-name" name="name" placeholder="您的姓名" autocomplete="name">
             </div>
             <div class="form-group">
-              <label>Email</label>
-              <input type="email" id="register-email" placeholder="your@email.com" autocomplete="email">
+              <label for="register-email">Email</label>
+              <input type="email" id="register-email" name="email" placeholder="your@email.com" autocomplete="email">
             </div>
             <div class="form-group">
-              <label>所屬小組</label>
-              <select id="register-squad">
+              <label for="register-squad">所屬小組</label>
+              <select id="register-squad" name="squad">
                 ${state.squadOptions.map(s => `<option value="${s}">${s}</option>`).join('')}
                 <option value="__other__">其他（自訂）</option>
               </select>
-              <input type="text" id="register-squad-custom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
+              <input type="text" id="register-squad-custom" name="squadCustom" placeholder="輸入自訂小組名稱" style="display: none; margin-top: 0.5rem;">
             </div>
             <div class="form-group">
-              <label>自設 PIN 碼（4-8 位數字）</label>
-              <input type="password" id="register-pin" placeholder="請設定 4-8 位數字 PIN 碼" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+              <label for="register-pin">自設 PIN 碼（4-8 位數字）</label>
+              <input type="password" id="register-pin" name="pin" placeholder="請設定 4-8 位數字 PIN 碼" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
             </div>
             <div id="register-error" class="form-error"></div>
-            <button class="btn btn--primary btn--block" onclick="app.handleRegister()">加入團隊</button>
-          </div>
+            <button type="submit" class="btn btn--primary btn--block">加入團隊</button>
+          </form>
         </div>
         
         <footer class="login-gate__footer">
@@ -232,6 +232,21 @@
     `;
     
     // 監聽小組選擇變化
+    const loginForm = $('#auth-login');
+    const registerForm = $('#auth-register');
+    if (loginForm) {
+      loginForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        handleLogin();
+      });
+    }
+    if (registerForm) {
+      registerForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        handleRegister();
+      });
+    }
+
     const squadSelect = $('#register-squad');
     const squadCustom = $('#register-squad-custom');
     if (squadSelect && squadCustom) {
@@ -634,7 +649,7 @@
             <span class="status-item__value" id="xp-display">${state.xp}</span>
           </div>
         </div>
-        <a href="istqb.html" class="istqb-link ${state.requiresRound1 ? 'istqb-link--locked' : ''}" title="ISTQB CT-GenAI v1.1" onclick="return app.guardIstqbLink(event)">
+        <a href="/istqb.html" class="istqb-link ${state.requiresRound1 ? 'istqb-link--locked' : ''}" title="ISTQB CT-GenAI v1.1" onclick="return app.guardIstqbLink(event)">
           <span>🎓</span>
           <span class="istqb-link__text">ISTQB</span>
         </a>
@@ -910,7 +925,7 @@
     return `
       <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : 'active'}" data-tab="challenge" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">🏠</span>
-        <span class="tab-btn__label">闘關</span>
+        <span class="tab-btn__label">闖關</span>
       </button>
       <button class="tab-btn ${state.requiresRound1 ? 'tab-btn--locked' : ''}" data-tab="curriculum" ${state.requiresRound1 ? 'disabled' : ''}>
         <span class="tab-btn__icon">📖</span>
@@ -1611,7 +1626,7 @@
     });
   }
 
-  // ========== 闘關頁面 ==========
+  // ========== 闖關頁面 ==========
   function renderChallengePage() {
     const page = $('#page-challenge');
     
@@ -1634,7 +1649,7 @@
     const totalUnits = state.completedUnits.length;
     
     page.innerHTML = `
-      <h2 class="section-title">🏠 闘關地圖</h2>
+      <h2 class="section-title">🏠 闖關地圖</h2>
       
       <div class="stats-grid">
         <div class="stat-card">

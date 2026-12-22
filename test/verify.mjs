@@ -548,9 +548,10 @@ const tests = [
     const readingsSource = readFileSync(join(projectRoot, 'istqb-sprint-readings.js'), 'utf-8');
 
     assert(htmlSource.includes('istqb-sprint-readings.js'), 'istqb.html loads sprint readings');
-    assert(appSource.includes('role="button"'), 'Sprint cards expose button role');
+    assert(htmlSource.includes('istqb-sprint-readings-en.js'), 'istqb.html loads English sprint readings');
+    assert(appSource.includes('istqb-sprint-card__open'), 'Sprint cards use a dedicated open button');
+    assert(!appSource.includes('role="button"'), 'Sprint cards no longer nest controls inside role=button');
     assert(appSource.includes('openSprintDayModal'), 'Sprint day modal opener exists');
-    assert(appSource.includes("e.key === 'Enter' || e.key === ' '"), 'Keyboard Enter/Space opens sprint cards');
     assert(appSource.includes('查看當天教材'), 'Cards show readable call to action');
 
     const sectionIds = [...dataSource.matchAll(/\{ id: "(\d+\.\d+\.\d+)"/g)].map(match => match[1]);
@@ -841,6 +842,103 @@ const tests = [
     assert(setAbility, 'setAbilityScore found');
     assert(!setAbility[0].includes('saveData()'), 'Ability changes are not auto-saved');
   }),
+
+  test('English sprint readings exist for every section, day guide, and Day 8 review', async () => {
+    const readingsSource = readFileSync(join(projectRoot, 'istqb-sprint-readings.js'), 'utf-8');
+    const enSource = readFileSync(join(projectRoot, 'istqb-sprint-readings-en.js'), 'utf-8');
+    const dataSource = readFileSync(join(projectRoot, 'istqb-data.js'), 'utf-8');
+    const appSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    const sectionIds = [...dataSource.matchAll(/\{ id: "(\d+\.\d+\.\d+)"/g)].map(match => match[1]);
+    for (const id of sectionIds) {
+      assert(enSource.includes(`"${id}":`), `English reading exists for ${id}`);
+    }
+    for (let day = 1; day <= 8; day++) {
+      assert(enSource.includes(`${day}: {`), `English day ${day} guide exists`);
+    }
+    assert(enSource.includes('day8-review'), 'English Day 8 review exists');
+    assert(enSource.includes('Learning objectives') || enSource.includes('objectives:'), 'English readings include objectives');
+    assert(appSource.includes('renderStructuredReading(reading)'), 'Structured reading is rendered without hiding English mode');
+    assert(!appSource.includes("state.langMode !== 'en' ? renderStructuredReading(reading)"), 'English mode no longer skips structured reading');
+    assert(readingsSource.includes('day8-review'), 'Chinese Day 8 review still exists');
+  }),
+
+  test('Day 8 progress includes the review guide and mark-as-read support', async () => {
+    const appSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    assert(appSource.includes('getExtrasForSprintDay'), 'Day progress counts extras');
+    assert(appSource.includes('data-extra'), 'Review guide can be marked read');
+    assert(appSource.includes('renderMarkReadControls'), 'Shared mark-as-read controls exist');
+  }),
+
+  test('Sprint modal focus trap helpers are present', async () => {
+    const appSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    assert(appSource.includes('trapModalFocus'), 'Focus trap exists');
+    assert(appSource.includes('restoreModalFocus'), 'Focus restore exists');
+    assert(appSource.includes('pendingFocusSelector'), 'Re-render focus restore exists');
+  }),
+
+  test('Typo 闘關 is fully replaced with 闖關', async () => {
+    const files = ['app.js', 'index.html', 'istqb.html', 'istqb-app.js', 'README.md'];
+    for (const file of files) {
+      const source = readFileSync(join(projectRoot, file), 'utf-8');
+      assert(!source.includes('闘關'), `${file} still contains 闘關`);
+    }
+    const appSource = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
+    assert(appSource.includes('闖關'), 'Correct 闖關 spelling is present');
+  }),
+
+  test('HTML assets use absolute paths and viewport allows zoom', async () => {
+    const indexHtml = readFileSync(join(projectRoot, 'index.html'), 'utf-8');
+    const istqbHtml = readFileSync(join(projectRoot, 'istqb.html'), 'utf-8');
+    const notFoundHtml = readFileSync(join(projectRoot, '404.html'), 'utf-8');
+    assert(!indexHtml.includes('user-scalable=no'), 'Homepage allows zoom');
+    assert(!indexHtml.includes('maximum-scale=1.0'), 'Homepage has no max-scale lock');
+    assert(indexHtml.includes('href="/style.css"'), 'Homepage CSS is absolute');
+    assert(indexHtml.includes('src="/app.js"'), 'Homepage JS is absolute');
+    assert(istqbHtml.includes('href="/istqb-style.css"'), 'ISTQB CSS is absolute');
+    assert(istqbHtml.includes('src="/istqb-app.js"'), 'ISTQB JS is absolute');
+    assert(notFoundHtml.includes('返回首頁'), '404 page has home link');
+    assert(notFoundHtml.includes('href="/"'), '404 home link is absolute');
+  }),
+
+  test('Login and register fields are wrapped in forms', async () => {
+    const appSource = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
+    const istqbSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    assert(appSource.includes('<form id="auth-login"'), 'Main login form exists');
+    assert(appSource.includes('<form id="auth-register"'), 'Main register form exists');
+    assert(istqbSource.includes('<form id="istqb-auth-login"'), 'ISTQB login form exists');
+    assert(istqbSource.includes('<form id="istqb-auth-register"'), 'ISTQB register form exists');
+  }),
+
+  test('Unknown paths return HTTP 404 with the friendly 404 page', async () => {
+    const paths = ['/this-page-does-not-exist/', '/foo/bar/', '/istqb/anything'];
+    for (const path of paths) {
+      const req = new Request(`http://localhost${path}`);
+      const res = await worker.fetch(req, env);
+      assertEqual(res.status, 404, `${path} status`);
+      const html = await res.text();
+      assert(html.includes('找不到這個頁面'), `${path} shows 404 page`);
+      assert(html.includes('返回首頁'), `${path} has home link`);
+    }
+  }),
+
+  test('GET /robots.txt returns text/plain', async () => {
+    const req = new Request('http://localhost/robots.txt');
+    const res = await worker.fetch(req, env);
+    assertEqual(res.status, 200, 'robots status');
+    const contentType = res.headers.get('Content-Type') || '';
+    assert(contentType.includes('text/plain'), 'robots content type');
+    const body = await res.text();
+    assert(body.includes('User-agent:'), 'robots body');
+    assert(!body.includes('<html'), 'robots is not HTML');
+  }),
+
+  test('Public access to README.md and other repo docs returns 404', async () => {
+    for (const path of ['/README.md', '/schema.sql', '/package.json']) {
+      const req = new Request(`http://localhost${path}`);
+      const res = await worker.fetch(req, env);
+      assertEqual(res.status, 404, `${path} blocked`);
+    }
+  }),
 ];
 
 // ========== Main ==========
@@ -851,12 +949,14 @@ async function main() {
   console.log('\n📦 Setting up test environment...');
   
   db = new MockD1Database();
+  const { createTestEnv } = await import('./server.mjs');
+  const staticEnv = await createTestEnv();
   env = {
     DB: db,
     INVITE_CODE: TEST_INVITE_CODE,
     ADMIN_CODE: TEST_ADMIN_CODE,
     SESSION_SECRET: TEST_SESSION_SECRET,
-    ASSETS: null
+    ASSETS: staticEnv.ASSETS
   };
   
   try {

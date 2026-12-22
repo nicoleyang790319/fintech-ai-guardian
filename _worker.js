@@ -1283,6 +1283,128 @@ async function handleAdminExportCSV(request, env) {
   });
 }
 
+const PUBLIC_HTML_PATHS = new Set([
+  '/',
+  '/index.html',
+  '/istqb',
+  '/istqb/',
+  '/istqb.html',
+  '/404.html'
+]);
+
+const BLOCKED_EXACT_PATHS = new Set([
+  '/README.md',
+  '/readme.md',
+  '/schema.sql',
+  '/package.json',
+  '/package-lock.json',
+  '/.gitignore',
+  '/_worker.js',
+  '/wrangler.toml',
+  '/wrangler.json'
+]);
+
+function normalizePathname(pathname) {
+  if (!pathname) return '/';
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+}
+
+function isBlockedPublicPath(pathname) {
+  const path = normalizePathname(pathname);
+  const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
+  if (BLOCKED_EXACT_PATHS.has(path) || BLOCKED_EXACT_PATHS.has(trimmed)) return true;
+  if (path.startsWith('/test/') || path.startsWith('/.git/') || path.startsWith('/node_modules/')) return true;
+  if (/\.md$/i.test(trimmed)) return true;
+  return false;
+}
+
+function isPublicHtmlPath(pathname) {
+  const path = normalizePathname(pathname);
+  if (PUBLIC_HTML_PATHS.has(path)) return true;
+  const trimmed = path.length > 1 ? path.replace(/\/+$/, '') : path;
+  return PUBLIC_HTML_PATHS.has(trimmed);
+}
+
+async function serveNotFoundPage(request, env) {
+  if (env.ASSETS) {
+    try {
+      const notFoundRequest = new Request(new URL('/404.html', request.url), { method: 'GET' });
+      const page = await env.ASSETS.fetch(notFoundRequest);
+      if (page && page.ok) {
+        return new Response(page.body, {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store'
+          }
+        });
+      }
+    } catch {
+      // Fall through to the plain-text 404 if the asset binding is unavailable
+    }
+  }
+  return new Response('找不到頁面', {
+    status: 404,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+  });
+}
+
+async function serveStaticAsset(request, env) {
+  const url = new URL(request.url);
+  const pathname = normalizePathname(url.pathname);
+
+  if (isBlockedPublicPath(pathname)) {
+    return serveNotFoundPage(request, env);
+  }
+
+  if (pathname === '/robots.txt') {
+    let body = 'User-agent: *\nAllow: /\nDisallow: /api/\n';
+    if (env.ASSETS) {
+      try {
+        const robotsResponse = await env.ASSETS.fetch(new Request(new URL('/robots.txt', url), { method: 'GET' }));
+        if (robotsResponse && robotsResponse.ok) {
+          body = await robotsResponse.text();
+        }
+      } catch {
+        // Keep the default robots.txt body
+      }
+    }
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=300'
+      }
+    });
+  }
+
+  if (!env.ASSETS) {
+    return serveNotFoundPage(request, env);
+  }
+
+  let assetRequest = request;
+  if (pathname === '/istqb' || pathname === '/istqb/') {
+    assetRequest = new Request(new URL('/istqb.html', url), request);
+  }
+
+  const assetResponse = await env.ASSETS.fetch(assetRequest);
+  const contentType = assetResponse.headers.get('Content-Type') || '';
+  const looksLikeHtmlFallback = assetResponse.ok
+    && contentType.includes('text/html')
+    && !isPublicHtmlPath(pathname)
+    && !pathname.endsWith('.html');
+
+  if (assetResponse.status === 404 || looksLikeHtmlFallback) {
+    return serveNotFoundPage(request, env);
+  }
+
+  return assetResponse;
+}
+
 // Named exports for unit tests (injectable clock + window helpers)
 export {
   getNowMs,
@@ -1291,7 +1413,9 @@ export {
   computeRound2Status,
   ROUND2_WINDOW,
   ROUND2_START_MS,
-  ROUND2_END_MS
+  ROUND2_END_MS,
+  isBlockedPublicPath,
+  serveStaticAsset
 };
 
 // Main router
@@ -1371,12 +1495,7 @@ export default {
       return response;
     }
     
-    // Serve static files via ASSETS binding
-    if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
-    }
-    
-    // Fallback: try to serve index.html for SPA routing
-    return new Response('Not found', { status: 404 });
+    // Serve static files via ASSETS binding, with explicit 404 / robots handling
+    return serveStaticAsset(request, env);
   }
 };
