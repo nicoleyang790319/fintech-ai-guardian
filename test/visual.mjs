@@ -327,6 +327,67 @@ async function runVisualTests() {
 
         const loggedInIstqbOk = !stuckLoading && !!istqbHeader && !!istqbTabsLoggedIn;
 
+        // Sprint cards: list daily materials and open reading content
+        console.log(`\n  Testing ISTQB 8-day sprint reading flow...`);
+        await mockAuthMe(completedAssessments);
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(600);
+        const sprintCards = await page.$$('.istqb-sprint-card');
+        const firstCard = page.locator('.istqb-sprint-card[data-day="1"]');
+        let sprintFlowOk = sprintCards.length === 8;
+        if (!sprintFlowOk) {
+          console.log(`  ❌ Expected 8 sprint cards, found ${sprintCards.length}`);
+        } else {
+          await firstCard.click();
+          await page.waitForSelector('#sprint-day-modal.active');
+          await page.waitForTimeout(400);
+          const dayModal = await page.$('#sprint-day-modal.active, #sprint-day-modal');
+          const materialButtons = await page.$$('.istqb-sprint-material');
+          const dayModalText = await page.evaluate(() => document.getElementById('sprint-day-modal')?.innerText || '');
+          if (dayModal && materialButtons.length >= 6 && dayModalText.includes('本日學習目標')) {
+            console.log('  ✅ Day card opens material list');
+          } else {
+            console.log(`  ❌ Day card did not list materials modal=${!!dayModal} materials=${materialButtons.length}`);
+            sprintFlowOk = false;
+          }
+          await page.screenshot({ path: join(artifactsDir, `screenshot-sprint-day-${viewport.name}.png`), fullPage: false });
+
+          if (materialButtons.length > 0) {
+            await materialButtons[0].click();
+            await page.waitForSelector('#reading-modal.active');
+            await page.waitForTimeout(400);
+            const readingText = await page.evaluate(() => document.getElementById('reading-modal')?.innerText || '');
+            const readingOk = readingText.includes('學習目標') && readingText.includes('核心概念') && readingText.includes('練習提示');
+            if (readingOk) {
+              console.log('  ✅ Material opens full reading content');
+            } else {
+              console.log('  ❌ Reading modal missing structured content');
+              sprintFlowOk = false;
+            }
+            await page.screenshot({ path: join(artifactsDir, `screenshot-sprint-reading-${viewport.name}.png`), fullPage: false });
+            await page.click('#close-reading-modal-2');
+            await page.waitForTimeout(350);
+            const dayModalStillOpen = await page.$('#sprint-day-modal');
+            if (dayModalStillOpen) {
+              await page.click('#close-sprint-day-modal-2');
+              await page.waitForTimeout(350);
+            }
+          }
+
+          await firstCard.focus();
+          await page.keyboard.press('Enter');
+          await page.waitForTimeout(300);
+          const keyboardOpened = await page.$('#sprint-day-modal');
+          if (keyboardOpened) {
+            console.log('  ✅ Keyboard Enter opens sprint day card');
+          } else {
+            console.log('  ❌ Keyboard Enter did not open sprint day card');
+            sprintFlowOk = false;
+          }
+          await page.keyboard.press('Escape');
+          await page.waitForTimeout(350);
+        }
+
         // Round 1 required: ISTQB blocked
         console.log(`\n  Testing ISTQB Round 1 gate...`);
         await mockAuthMe(pendingAssessments);
@@ -473,7 +534,7 @@ async function runVisualTests() {
           viewport: viewport.name,
           errors: errors.length,
           hasContent,
-          passed: errors.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk
+          passed: errors.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk && sprintFlowOk
         });
         
       } catch (e) {
