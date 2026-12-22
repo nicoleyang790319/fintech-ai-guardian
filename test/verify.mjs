@@ -541,6 +541,31 @@ const tests = [
     assert(restoreIdx < initAppIdx, 'restoreFullPageStructure() runs before initializeFullApp()');
   }),
 
+  test('ISTQB sprint cards are clickable and every day has readable materials', async () => {
+    const appSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    const htmlSource = readFileSync(join(projectRoot, 'istqb.html'), 'utf-8');
+    const dataSource = readFileSync(join(projectRoot, 'istqb-data.js'), 'utf-8');
+    const readingsSource = readFileSync(join(projectRoot, 'istqb-sprint-readings.js'), 'utf-8');
+
+    assert(htmlSource.includes('istqb-sprint-readings.js'), 'istqb.html loads sprint readings');
+    assert(appSource.includes('role="button"'), 'Sprint cards expose button role');
+    assert(appSource.includes('openSprintDayModal'), 'Sprint day modal opener exists');
+    assert(appSource.includes("e.key === 'Enter' || e.key === ' '"), 'Keyboard Enter/Space opens sprint cards');
+    assert(appSource.includes('查看當天教材'), 'Cards show readable call to action');
+
+    const sectionIds = [...dataSource.matchAll(/\{ id: "(\d+\.\d+\.\d+)"/g)].map(match => match[1]);
+    assertEqual(sectionIds.length, 37, 'Syllabus still has 37 sections');
+    for (const id of sectionIds) {
+      assert(readingsSource.includes(`"${id}":`), `Reading exists for section ${id}`);
+    }
+    for (let day = 1; day <= 8; day++) {
+      assert(readingsSource.includes(`${day}: {`), `Day ${day} guide exists`);
+    }
+    assert(readingsSource.includes('day8-review'), 'Day 8 includes review material');
+    assert(readingsSource.includes('學習目標') || readingsSource.includes('objectives:'), 'Readings include learning objectives');
+    assert(readingsSource.includes('練習提示') || readingsSource.includes('practice:'), 'Readings include practice prompts');
+  }),
+
   test('app.js logout clears both v2 and v1 localStorage keys', async () => {
     const source = readFileSync(join(projectRoot, 'app.js'), 'utf-8');
     const logoutMatch = source.match(/async function handleLogout\(\) \{[\s\S]*?\n  \}/);

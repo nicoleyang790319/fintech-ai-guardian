@@ -66,6 +66,8 @@
   let filteredFlashcards = [];
   let quizState = null;
   let quizTimer = null;
+  let openSprintDay = null;
+  let readingReturnToDay = null;
 
   // Initialize
   async function init() {
@@ -532,30 +534,188 @@
     }
   }
 
+  function getSprintReadings() {
+    return window.ISTQB_SPRINT_READINGS || { days: {}, sections: {}, extras: {} };
+  }
+
+  function getSectionsForSprintDay(day) {
+    return DATA.SECTIONS.filter(section => Number(section.sprintDay) === Number(day));
+  }
+
+  function getDayReadingProgress(day) {
+    const sections = getSectionsForSprintDay(day);
+    const readCount = sections.filter(section => state.readUnits.includes(section.id)).length;
+    return { readCount, total: sections.length };
+  }
+
+  function escapeHtml(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   // Sprint Panel
   function renderSprintPanel(panel) {
     const html = `
+      <div class="istqb-sprint-intro">
+        <h2>8 天衝刺</h2>
+        <p>點擊任一天的牌卡，即可列出當天教材並直接閱讀。勾選「標記完成」仍可獨立記錄當天進度。</p>
+      </div>
       <div class="istqb-sprint-grid">
-        ${DATA.SPRINT_DAYS.map((day, i) => {
+        ${DATA.SPRINT_DAYS.map((day) => {
           const completed = state.sprintDays[day.day] === true;
+          const progress = getDayReadingProgress(day.day);
           return `
-            <div class="istqb-sprint-card ${completed ? 'completed' : ''}">
+            <article
+              class="istqb-sprint-card ${completed ? 'completed' : ''}"
+              role="button"
+              tabindex="0"
+              data-day="${day.day}"
+              aria-label="開啟 Day ${day.day} 當天教材"
+            >
               <div class="istqb-sprint-day">
                 <span class="istqb-sprint-day-num">Day ${day.day}</span>
                 <span class="istqb-sprint-day-date">${day.date}</span>
               </div>
               <div class="istqb-sprint-scope">${getLangText(day.scope, day.scope)}</div>
               <div class="istqb-sprint-focus">${getLangText(day.focus, day.focus)}</div>
+              <div class="istqb-sprint-meta">
+                <span class="istqb-sprint-progress">已讀 ${progress.readCount}/${progress.total}</span>
+                <span class="istqb-sprint-cta">查看當天教材 <span aria-hidden="true">→</span></span>
+              </div>
               <label class="istqb-sprint-check">
-                <input type="checkbox" data-day="${day.day}" ${completed ? 'checked' : ''}>
+                <input type="checkbox" data-day="${day.day}" ${completed ? 'checked' : ''} aria-label="標記 Day ${day.day} 完成">
                 <span>${completed ? '已完成' : '標記完成'}</span>
               </label>
-            </div>
+            </article>
           `;
         }).join('')}
       </div>
     `;
     panel.innerHTML = html;
+  }
+
+  function renderSprintMaterialItem(item) {
+    const isRead = item.sectionId ? state.readUnits.includes(item.sectionId) : false;
+    return `
+      <button
+        type="button"
+        class="istqb-sprint-material ${isRead ? 'read' : ''}"
+        ${item.sectionId ? `data-section="${item.sectionId}"` : ''}
+        ${item.extraId ? `data-extra="${item.extraId}"` : ''}
+      >
+        <div class="istqb-sprint-material__meta">${escapeHtml(item.meta)}</div>
+        <div class="istqb-sprint-material__title">${escapeHtml(item.title)}</div>
+        <div class="istqb-sprint-material__hint">${isRead ? '已閱讀 · 再次開啟' : '點擊閱讀完整內容'}</div>
+      </button>
+    `;
+  }
+
+  function openSprintDayModal(day) {
+    const dayNumber = Number(day);
+    const dayInfo = DATA.SPRINT_DAYS.find(item => item.day === dayNumber);
+    if (!dayInfo) return;
+
+    closeSprintDayModal(true);
+    openSprintDay = dayNumber;
+
+    const readings = getSprintReadings();
+    const guide = readings.days?.[dayNumber] || {};
+    const sections = getSectionsForSprintDay(dayNumber);
+    const extras = readings.extras?.[dayNumber] || [];
+    const progress = getDayReadingProgress(dayNumber);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'istqb-modal-overlay istqb-sprint-day-overlay';
+    overlay.id = 'sprint-day-modal';
+    overlay.innerHTML = `
+      <div class="istqb-modal istqb-sprint-day-modal" role="dialog" aria-modal="true" aria-labelledby="sprint-day-title">
+        <div class="istqb-modal-header">
+          <div>
+            <div class="istqb-modal-section-id">Day ${dayInfo.day} · ${escapeHtml(dayInfo.date)}</div>
+            <div class="istqb-modal-title-zh" id="sprint-day-title">${escapeHtml(guide.title || dayInfo.scope)}</div>
+            <div class="istqb-modal-title-en">${escapeHtml(dayInfo.scope)}</div>
+          </div>
+          <button class="istqb-modal-close" id="close-sprint-day-modal" aria-label="關閉當天教材">&times;</button>
+        </div>
+        <div class="istqb-modal-body">
+          <p class="istqb-sprint-day-intro">${escapeHtml(guide.intro || dayInfo.focus)}</p>
+          ${guide.objectives?.length ? `
+            <div class="istqb-reading-block">
+              <h3>本日學習目標</h3>
+              <ul>${guide.objectives.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+            </div>
+          ` : ''}
+          <div class="istqb-sprint-day-progress">當天閱讀進度：${progress.readCount} / ${progress.total} 份教材</div>
+          <div class="istqb-sprint-material-list">
+            ${sections.map(section => renderSprintMaterialItem({
+              sectionId: section.id,
+              meta: `${section.id} · ${section.k} · ${section.lo}`,
+              title: section.title_zh
+            })).join('')}
+            ${extras.map(extra => renderSprintMaterialItem({
+              extraId: extra.id,
+              meta: `${extra.k} · ${extra.lo}`,
+              title: extra.title
+            })).join('')}
+          </div>
+        </div>
+        <div class="istqb-modal-footer">
+          <div></div>
+          <button class="istqb-btn istqb-btn-secondary" id="close-sprint-day-modal-2">關閉</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    requestAnimationFrame(() => overlay.classList.add('active'));
+  }
+
+  function closeSprintDayModal(immediate = false) {
+    const modal = document.getElementById('sprint-day-modal');
+    openSprintDay = null;
+    if (!modal) return;
+    modal.classList.remove('active');
+    if (immediate) {
+      modal.remove();
+    } else {
+      setTimeout(() => modal.remove(), 300);
+    }
+  }
+
+  function refreshSprintDayModal() {
+    if (openSprintDay) {
+      openSprintDayModal(openSprintDay);
+    }
+    if (currentTab === 'sprint') {
+      renderPanel('sprint');
+    }
+  }
+
+  function renderStructuredReading(reading) {
+    if (!reading) return '';
+    return `
+      <div class="istqb-reading-block">
+        <h3>學習目標</h3>
+        <ul>${(reading.objectives || []).map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+      </div>
+      <div class="istqb-reading-block">
+        <h3>核心概念</h3>
+        <ul>${(reading.concepts || []).map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+      </div>
+      <div class="istqb-reading-block">
+        <h3>實務案例／檢查重點</h3>
+        <p class="istqb-reading-case-title">${escapeHtml(reading.caseTitle || '')}</p>
+        <p>${escapeHtml(reading.caseBody || '')}</p>
+        <ul>${(reading.checkpoints || []).map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+      </div>
+      <div class="istqb-reading-block">
+        <h3>練習提示</h3>
+        <p>${escapeHtml(reading.practice || '')}</p>
+      </div>
+    `;
   }
 
   // Curriculum Panel
@@ -609,25 +769,31 @@
     const section = DATA.SECTIONS.find(s => s.id === sectionId);
     if (!section) return;
 
+    const existing = document.getElementById('reading-modal');
+    if (existing) existing.remove();
+
     const chapter = DATA.CHAPTERS.find(c => c.id === section.chapter);
     const lo = chapter?.los.find(l => l.code === section.lo);
+    const reading = getSprintReadings().sections?.[section.id];
+    readingReturnToDay = openSprintDay;
 
     const overlay = document.createElement('div');
-    overlay.className = 'istqb-modal-overlay';
+    overlay.className = 'istqb-modal-overlay istqb-reading-overlay';
     overlay.id = 'reading-modal';
     overlay.innerHTML = `
-      <div class="istqb-modal">
+      <div class="istqb-modal" role="dialog" aria-modal="true" aria-labelledby="reading-modal-title">
         <div class="istqb-modal-header">
           <div>
             <div class="istqb-modal-section-id">${section.id} · ${section.k} · Day ${section.sprintDay}</div>
-            <div class="istqb-modal-title-zh">${getLangText(section.title_zh, '')}</div>
+            <div class="istqb-modal-title-zh" id="reading-modal-title">${getLangText(section.title_zh, '')}</div>
             <div class="istqb-modal-title-en">${getLangText('', section.title_en)}</div>
           </div>
-          <button class="istqb-modal-close" id="close-reading-modal">&times;</button>
+          <button class="istqb-modal-close" id="close-reading-modal" aria-label="關閉教材">&times;</button>
         </div>
         <div class="istqb-modal-body">
           ${state.langMode !== 'en' ? `<div class="istqb-modal-content-zh">${section.content_zh}</div>` : ''}
           ${state.langMode !== 'zh' ? `<div class="istqb-modal-content-en">${section.content_en}</div>` : ''}
+          ${state.langMode !== 'en' ? renderStructuredReading(reading) : ''}
           ${lo ? `
             <div class="istqb-modal-lo">
               <div class="istqb-modal-lo-label">學習目標 Learning Objective</div>
@@ -657,11 +823,60 @@
     requestAnimationFrame(() => overlay.classList.add('active'));
   }
 
+  function openExtraReading(extraId) {
+    const extras = Object.values(getSprintReadings().extras || {}).flat();
+    const extra = extras.find(item => item.id === extraId);
+    if (!extra) return;
+
+    const existing = document.getElementById('reading-modal');
+    if (existing) existing.remove();
+    readingReturnToDay = openSprintDay;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'istqb-modal-overlay istqb-reading-overlay';
+    overlay.id = 'reading-modal';
+    overlay.innerHTML = `
+      <div class="istqb-modal" role="dialog" aria-modal="true" aria-labelledby="reading-modal-title">
+        <div class="istqb-modal-header">
+          <div>
+            <div class="istqb-modal-section-id">${escapeHtml(extra.k)} · ${escapeHtml(extra.lo)}</div>
+            <div class="istqb-modal-title-zh" id="reading-modal-title">${escapeHtml(extra.title)}</div>
+          </div>
+          <button class="istqb-modal-close" id="close-reading-modal" aria-label="關閉教材">&times;</button>
+        </div>
+        <div class="istqb-modal-body">
+          <div class="istqb-modal-content-zh">${escapeHtml(extra.summary || '')}</div>
+          ${renderStructuredReading(extra)}
+        </div>
+        <div class="istqb-modal-footer">
+          <div></div>
+          <div style="display:flex;gap:0.5rem;">
+            <button class="istqb-btn istqb-btn-secondary" id="close-reading-modal-2">關閉</button>
+            ${extra.openQuiz ? '<button class="istqb-btn istqb-btn-primary" id="sprint-start-review-quiz">前往題庫練習</button>' : ''}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    requestAnimationFrame(() => overlay.classList.add('active'));
+  }
+
   function closeReadingModal() {
     const modal = document.getElementById('reading-modal');
     if (modal) {
       modal.classList.remove('active');
       setTimeout(() => modal.remove(), 300);
+    }
+    if (readingReturnToDay) {
+      const day = readingReturnToDay;
+      readingReturnToDay = null;
+      openSprintDay = day;
+      const dayModal = document.getElementById('sprint-day-modal');
+      if (dayModal) {
+        dayModal.remove();
+        openSprintDayModal(day);
+      }
     }
   }
 
@@ -1200,6 +1415,40 @@
   // Event Binding
   function bindEvents() {
     document.addEventListener('click', handleClick);
+    document.addEventListener('keydown', handleKeydown);
+    document.addEventListener('change', handleChange);
+  }
+
+  function handleChange(e) {
+    const target = e.target;
+    if (target.matches('.istqb-sprint-check input')) {
+      const day = parseInt(target.dataset.day, 10);
+      state.sprintDays[day] = target.checked;
+      saveState();
+      checkBadges();
+      renderPanel('sprint');
+    }
+  }
+
+  function handleKeydown(e) {
+    if (e.key === 'Escape') {
+      if (document.getElementById('reading-modal')) {
+        closeReadingModal();
+        return;
+      }
+      if (document.getElementById('sprint-day-modal')) {
+        closeSprintDayModal();
+      }
+      return;
+    }
+
+    const card = e.target.closest?.('.istqb-sprint-card');
+    if (!card) return;
+    if (e.target.closest('.istqb-sprint-check')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openSprintDayModal(card.dataset.day);
+    }
   }
 
   function handleClick(e) {
@@ -1222,13 +1471,39 @@
       return;
     }
 
-    // Sprint day checkbox
-    if (target.matches('.istqb-sprint-check input')) {
-      const day = parseInt(target.dataset.day);
-      state.sprintDays[day] = target.checked;
-      saveState();
-      checkBadges();
-      renderPanel('sprint');
+    // Sprint checkbox area should not open the day card
+    if (target.closest('.istqb-sprint-check')) {
+      return;
+    }
+
+    // Sprint day card
+    if (target.closest('.istqb-sprint-card')) {
+      openSprintDayModal(target.closest('.istqb-sprint-card').dataset.day);
+      return;
+    }
+
+    // Sprint day material
+    if (target.closest('.istqb-sprint-material')) {
+      const material = target.closest('.istqb-sprint-material');
+      if (material.dataset.section) {
+        openReadingModal(material.dataset.section);
+      } else if (material.dataset.extra) {
+        openExtraReading(material.dataset.extra);
+      }
+      return;
+    }
+
+    if (target.id === 'close-sprint-day-modal' || target.id === 'close-sprint-day-modal-2') {
+      closeSprintDayModal();
+      return;
+    }
+
+    if (target.id === 'sprint-start-review-quiz') {
+      closeReadingModal();
+      closeSprintDayModal(true);
+      currentTab = 'quiz';
+      renderTabs();
+      renderPanel('quiz');
       return;
     }
 
@@ -1266,7 +1541,11 @@
         showToast(`+${DATA.XP_READING_COMPLETE} XP`, 'xp');
       }
       closeReadingModal();
-      renderPanel('curriculum');
+      if (currentTab === 'curriculum') {
+        renderPanel('curriculum');
+      } else if (currentTab === 'sprint') {
+        refreshSprintDayModal();
+      }
       return;
     }
 
@@ -1388,8 +1667,12 @@
     }
 
     // Click outside modal to close
-    if (target.classList.contains('istqb-modal-overlay')) {
+    if (target.id === 'reading-modal') {
       closeReadingModal();
+      return;
+    }
+    if (target.id === 'sprint-day-modal') {
+      closeSprintDayModal();
       return;
     }
   }
