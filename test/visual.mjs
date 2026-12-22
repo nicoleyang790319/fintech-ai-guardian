@@ -278,6 +278,82 @@ async function runVisualTests() {
 
         const loggedInIstqbOk = !stuckLoading && !!istqbHeader && !!istqbTabsLoggedIn;
 
+        console.log(`\n  Testing ISTQB quiz filters and answer reveal...`);
+        await mockAuthMe(completedAssessments);
+        await page.goto(`http://localhost:${serverPort}/istqb.html`, { waitUntil: 'networkidle' });
+        await page.waitForTimeout(600);
+        await page.click('.istqb-tab[data-tab="quiz"]');
+        await page.waitForSelector('.istqb-quiz-setup');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({ path: join(artifactsDir, `screenshot-istqb-quiz-filters-${viewport.name}.png`), fullPage: false });
+
+        const quizSetupText = await page.locator('.istqb-quiz-setup').innerText();
+        const hasQuizFilters = quizSetupText.includes('282')
+          && !!(await page.$('[data-quiz-chapter="1"]'))
+          && !!(await page.$('[data-quiz-klevel="K2"]'))
+          && !!(await page.$('[data-quiz-mode="random10"]'))
+          && !!(await page.$('[data-quiz-mode="sequential"]'));
+        if (hasQuizFilters) {
+          console.log('  ✅ Quiz setup shows 282 questions with chapter, K-level, and practice-mode filters');
+        } else {
+          console.log('  ❌ Quiz setup is missing expected filters or 282-question count');
+        }
+
+        await page.click('[data-quiz-chapter="1"]');
+        await page.click('[data-quiz-mode="sequential"]');
+        await page.click('#start-quiz');
+        await page.waitForSelector('.istqb-quiz-question');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const hiddenBeforeSubmit = (await page.locator('.istqb-quiz-explain.visible').count()) === 0
+          && (await page.locator('.istqb-quiz-choice.correct').count()) === 0;
+        await page.screenshot({ path: join(artifactsDir, `screenshot-istqb-quiz-question-${viewport.name}.png`), fullPage: false });
+        if (hiddenBeforeSubmit) {
+          console.log('  ✅ Correct answer and explanation stay hidden before submit');
+        } else {
+          console.log('  ❌ Answer or explanation leaked before submit');
+        }
+
+        let notesVisible = false;
+        for (let i = 0; i < 8; i++) {
+          await page.click('.istqb-quiz-choice[data-option="0"]');
+          await page.click('#submit-answer');
+          await page.waitForSelector('.istqb-quiz-explain.visible');
+          const explainText = await page.locator('.istqb-quiz-explain').innerText();
+          notesVisible = explainText.includes('備註') || explainText.includes('Notes') || explainText.includes('HO-') || explainText.includes('標記');
+          if (notesVisible || i === 7) {
+            await page.waitForSelector('.istqb-toast', { state: 'detached', timeout: 4000 }).catch(() => {});
+            await page.addStyleTag({ content: '.istqb-header,.istqb-tabs{position:static !important;}' });
+            await page.locator('.istqb-quiz-question').screenshot({ path: join(artifactsDir, `screenshot-istqb-quiz-explanation-${viewport.name}.png`) });
+            break;
+          }
+          const nextBtn = page.locator('#next-question');
+          if (await nextBtn.count()) {
+            await nextBtn.click();
+            await page.waitForSelector('.istqb-quiz-question');
+          }
+        }
+        const explainAfter = await page.locator('.istqb-quiz-explain').innerText();
+        const explainHasMeta = (explainAfter.includes('學習目標') || explainAfter.includes('Learning objective') || explainAfter.includes('LO'))
+          && (explainAfter.includes('K 級別') || explainAfter.includes('K-level') || /K[123]/.test(explainAfter));
+        if (explainHasMeta) {
+          console.log('  ✅ Post-answer explanation shows LO and K-level');
+        } else {
+          console.log('  ❌ Post-answer explanation is missing LO or K-level');
+        }
+        if (notesVisible) {
+          console.log('  ✅ Post-answer explanation shows notes/flags');
+        } else {
+          console.log('  ❌ Could not find a noted question explanation in the CH1 sequential sample');
+        }
+
+        const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
+        if (!overflowX) {
+          console.log('  ✅ Quiz view has no horizontal overflow');
+        } else {
+          console.log('  ❌ Quiz view has horizontal overflow');
+        }
+        const quizFlowOk = hasQuizFilters && hiddenBeforeSubmit && explainHasMeta && notesVisible && !overflowX;
+
         // Sprint cards: list daily materials and open reading content
         console.log(`\n  Testing ISTQB 8-day sprint reading flow...`);
         await mockAuthMe(completedAssessments);
@@ -688,7 +764,7 @@ async function runVisualTests() {
           viewport: viewport.name,
           errors: unexpectedConsoleErrors.length + failedAssets.length,
           hasContent,
-          passed: unexpectedConsoleErrors.length === 0 && failedAssets.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk && qaOk && sprintFlowOk
+          passed: unexpectedConsoleErrors.length === 0 && failedAssets.length === 0 && hasContent && loggedInIstqbOk && istqbBlocked && round1UiOk && dashboardOk && qaOk && sprintFlowOk && quizFlowOk
         });
         
       } catch (e) {

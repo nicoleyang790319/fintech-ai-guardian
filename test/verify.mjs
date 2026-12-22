@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { spawn } from 'child_process';
+import vm from 'vm';
 
 const require = createRequire(import.meta.url);
 const __filename = fileURLToPath(import.meta.url);
@@ -188,6 +189,29 @@ function assertEqual(actual, expected, message) {
   if (actual !== expected) {
     throw new Error(`${message}: expected ${expected}, got ${actual}`);
   }
+}
+
+function loadIstqbQuizBank() {
+  const sandbox = { console };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  for (const file of ['istqb-data.js', 'istqb-wayground-questions.js', 'istqb-quiz.js']) {
+    vm.runInContext(readFileSync(join(projectRoot, file), 'utf-8'), sandbox, { filename: file });
+  }
+  return sandbox;
+}
+
+function assertBilingualQuestion(question) {
+  assert(question.id, 'Question is missing id');
+  assert(question.prompt_zh && question.prompt_en, `${question.id} is missing bilingual stems`);
+  assert(question.explain_zh && question.explain_en, `${question.id} is missing bilingual explanations`);
+  assert(Array.isArray(question.options_zh) && Array.isArray(question.options_en), `${question.id} is missing options`);
+  assertEqual(question.options_zh.length, question.options_en.length, `${question.id} option language count`);
+  assert(question.options_zh.length >= 3, `${question.id} should have at least 3 options`);
+  assert(question.options_zh.every(Boolean) && question.options_en.every(Boolean), `${question.id} has empty options`);
+  assert(Number.isInteger(question.answer) && question.answer >= 0 && question.answer < question.options_zh.length, `${question.id} has an invalid answer index`);
+  assert(question.lo, `${question.id} is missing LO`);
 }
 
 // ========== Test Cases ==========
@@ -895,6 +919,9 @@ const tests = [
     assert(indexHtml.includes('href="/style.css"'), 'Homepage CSS is absolute');
     assert(indexHtml.includes('src="/app.js"'), 'Homepage JS is absolute');
     assert(istqbHtml.includes('href="/istqb-style.css"'), 'ISTQB CSS is absolute');
+    assert(istqbHtml.includes('src="/istqb-data.js"'), 'ISTQB data JS is absolute');
+    assert(istqbHtml.includes('src="/istqb-wayground-questions.js"'), 'Wayground question JS is absolute');
+    assert(istqbHtml.includes('src="/istqb-quiz.js"'), 'ISTQB quiz helper JS is absolute');
     assert(istqbHtml.includes('src="/istqb-app.js"'), 'ISTQB JS is absolute');
     assert(notFoundHtml.includes('返回首頁'), '404 page has home link');
     assert(notFoundHtml.includes('href="/"'), '404 home link is absolute');
@@ -1000,6 +1027,139 @@ const tests = [
 
     const unauth = await worker.fetch(new Request('http://localhost/api/progress'), pagesEnv);
     assertEqual(unauth.status, 401, 'unauthenticated API still 401');
+  }),
+
+  test('ISTQB quiz bank keeps 28 original questions and imports 254 Wayground items', async () => {
+    const bank = loadIstqbQuizBank();
+    const original = bank.ISTQB_DATA.QUESTIONS;
+    const wayground = bank.ISTQB_WAYGROUND_QUESTIONS;
+    const all = bank.ISTQB_QUIZ.getAllQuestions();
+
+    assertEqual(original.length, 28, 'Original question count');
+    assertEqual(wayground.length, 254, 'Wayground import count');
+    assertEqual(all.length, 282, 'Combined quiz practice count');
+    assertEqual(original.map(q => q.id).join(','), Array.from({ length: 28 }, (_, i) => `Q${String(i + 1).padStart(2, '0')}`).join(','), 'Original IDs stay Q01-Q28');
+
+    const chapterCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    wayground.forEach(q => { chapterCounts[q.chapter] += 1; });
+    assertEqual(chapterCounts[1], 43, 'Wayground CH1 count');
+    assertEqual(chapterCounts[2], 84, 'Wayground CH2 count');
+    assertEqual(chapterCounts[3], 54, 'Wayground CH3 count');
+    assertEqual(chapterCounts[4], 42, 'Wayground CH4 count');
+    assertEqual(chapterCounts[5], 31, 'Wayground CH5 count');
+
+    const ids = new Set(all.map(q => q.id));
+    assertEqual(ids.size, 282, 'Question IDs are unique');
+    assert(!ids.has('WG-CH2-38'), 'WG-CH2-38 is excluded');
+    assert(!ids.has('WG-CH4-40'), 'WG-CH4-40 is excluded');
+    assert(!ids.has('WG-CH4-EXTRA-1'), 'WG-CH4-EXTRA-1 is not imported');
+    assert(!ids.has('WG-CH4-EXTRA-2'), 'WG-CH4-EXTRA-2 is not imported');
+
+    const ch403 = wayground.find(q => q.id === 'WG-CH4-03');
+    assert(ch403, 'WG-CH4-03 is imported');
+    assert(ch403.prompt_en.startsWith('In the architecture'), 'WG-CH4-03 English stem typo is fixed');
+    assert(!ch403.prompt_en.startsWith('n the architecture'), 'WG-CH4-03 no longer starts with the typo');
+
+    original.forEach(assertBilingualQuestion);
+    wayground.forEach(assertBilingualQuestion);
+    all.forEach(assertBilingualQuestion);
+  }),
+
+  test('ISTQB quiz filters by chapter and K-level and can draw random or sequential sets', async () => {
+    const { ISTQB_QUIZ } = loadIstqbQuizBank();
+    const all = ISTQB_QUIZ.getAllQuestions();
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 'all', kLevel: 'all' }).length, 282, 'Unfiltered bank size');
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 1 }).length, 49, 'CH1 combined count');
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 'ch2' }).length, 90, 'CH2 combined count');
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 3 }).length, 60, 'CH3 combined count');
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 4 }).length, 47, 'CH4 combined count');
+    assertEqual(ISTQB_QUIZ.filterQuestions({ chapter: 5 }).length, 36, 'CH5 combined count');
+
+    const k1 = ISTQB_QUIZ.filterQuestions({ kLevel: 'K1' });
+    const k2 = ISTQB_QUIZ.filterQuestions({ kLevel: 'K2' });
+    const k3 = ISTQB_QUIZ.filterQuestions({ kLevel: 'K3' });
+    assert(k1.length > 0 && k2.length > 0 && k3.length > 0, 'Each K-level has questions');
+    assertEqual(k1.length + k2.length + k3.length, 282, 'K-level filters cover the full bank');
+    assert(k1.every(q => ISTQB_QUIZ.getKLevel(q) === 'K1'), 'K1 filter is exact');
+
+    const ch2k3 = ISTQB_QUIZ.filterQuestions({ chapter: 2, kLevel: 'K3' });
+    assert(ch2k3.length > 0, 'Combined chapter + K-level filter returns questions');
+    assert(ch2k3.every(q => q.chapter === 2 && ISTQB_QUIZ.getKLevel(q) === 'K3'), 'Combined filter is exact');
+
+    const random10 = ISTQB_QUIZ.buildSession({ mode: 'random10', randomFn: () => 0.42 });
+    const random20 = ISTQB_QUIZ.buildSession({ mode: 'random20', randomFn: () => 0.17 });
+    const random40 = ISTQB_QUIZ.buildSession({ mode: 'random40', randomFn: () => 0.91 });
+    assertEqual(random10.questions.length, 10, 'Random 10 draws 10 questions');
+    assertEqual(random20.questions.length, 20, 'Random 20 draws 20 questions');
+    assertEqual(random40.questions.length, 40, 'Random 40 draws 40 questions');
+    assertEqual(new Set(random10.questions.map(q => q.id)).size, 10, 'Random 10 has unique questions');
+
+    const sequential = ISTQB_QUIZ.buildSession({ chapter: 5, mode: 'sequential' });
+    const sequentialIds = sequential.questions.map(q => q.id);
+    const expectedSequential = all.filter(q => q.chapter === 5).map(q => q.id);
+    assertEqual(sequentialIds.join(','), expectedSequential.join(','), 'Sequential mode keeps bank order');
+
+    const shuffled = ISTQB_QUIZ.buildSession({ chapter: 1, mode: 'shuffle', randomFn: () => 0.33 });
+    assertEqual(shuffled.questions.length, 49, 'Shuffled session includes every matching question');
+    assertEqual(new Set(shuffled.questions.map(q => q.id)).size, 49, 'Shuffled session has unique questions');
+  }),
+
+  test('ISTQB quiz UI hides answers before submit and shows LO, K-level, and notes after', async () => {
+    const appSource = readFileSync(join(projectRoot, 'istqb-app.js'), 'utf-8');
+    const quizSource = readFileSync(join(projectRoot, 'istqb-quiz.js'), 'utf-8');
+    assert(appSource.includes('QUIZ.isAnswerVisible(quizState)'), 'Question render checks answer visibility');
+    assert(appSource.includes("${revealed ? renderQuizExplanation(q) : ''}"), 'Explanation markup is omitted before submit');
+    assert(appSource.includes('data-quiz-chapter'), 'Chapter filters exist');
+    assert(appSource.includes('data-quiz-klevel'), 'K-level filters exist');
+    assert(appSource.includes('data-quiz-mode="random10"'), 'Random 10 mode exists');
+    assert(appSource.includes('data-quiz-mode="sequential"'), 'Sequential mode exists');
+    assert(quizSource.includes('isAnswerVisible'), 'Quiz helper exposes answer visibility');
+
+    const { startWorkerServer } = await import('./server.mjs');
+    const { chromium } = await import('playwright');
+    const server = await startWorkerServer(8771);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await page.route('**/api/auth/me', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            user: { name: 'Quiz Tester', email: 'quiz@example.com', squad: 'Fintech QA' },
+            requiresRound1: false,
+            assessments: { requiresRound1: false },
+            squadOptions: ['Fintech QA']
+          })
+        });
+      });
+      await page.goto('http://127.0.0.1:8771/istqb', { waitUntil: 'networkidle' });
+      await page.click('.istqb-tab[data-tab="quiz"]');
+      await page.waitForSelector('.istqb-quiz-setup');
+      const setupText = await page.locator('.istqb-quiz-setup').innerText();
+      assert(setupText.includes('282'), 'Quiz setup shows 282 questions');
+      assert(await page.$('[data-quiz-chapter="1"]'), 'CH1 filter is present');
+      assert(await page.$('[data-quiz-klevel="K2"]'), 'K2 filter is present');
+
+      await page.click('[data-quiz-mode="random10"]');
+      await page.click('#start-quiz');
+      await page.waitForSelector('.istqb-quiz-question');
+      assertEqual(await page.locator('.istqb-quiz-explain.visible').count(), 0, 'Explanation stays hidden before submit');
+      assertEqual(await page.locator('.istqb-quiz-choice.correct').count(), 0, 'Correct answer stays hidden before submit');
+      const beforeText = await page.locator('.istqb-quiz-question').innerText();
+      assert(!beforeText.includes('解析') && !beforeText.includes('Explanation'), 'Explanation copy is hidden before submit');
+
+      await page.click('.istqb-quiz-choice[data-option="0"]');
+      await page.click('#submit-answer');
+      await page.waitForSelector('.istqb-quiz-explain.visible');
+      const afterText = await page.locator('.istqb-quiz-explain').innerText();
+      assert(afterText.includes('LO') || afterText.includes('學習目標') || afterText.includes('Learning objective'), 'Post-answer panel shows LO');
+      assert(afterText.includes('K1') || afterText.includes('K2') || afterText.includes('K3') || afterText.includes('K 級別') || afterText.includes('K-level'), 'Post-answer panel shows K-level');
+      assert((await page.locator('.istqb-quiz-choice.correct').count()) === 1, 'Correct answer is revealed after submit');
+    } finally {
+      await browser.close();
+      await server.close();
+    }
   }),
 ];
 
